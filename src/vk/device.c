@@ -394,6 +394,12 @@ static struct {
 #endif
 extern void bvk_stream_counts(int32_t *submitted, int32_t *drawn,
                               int32_t *dropped) BVK_WEAK;
+/* The public rhiInit/rhiBeginFrame own the arena split and the per-frame
+ * stream reset, so a host never has to call the internal bvk_stream_* API.
+ * Both are weak for the same reason: device.c also links alone. */
+extern int bvk_stream_init(int width, int height, void *arena,
+                           size_t arena_size) BVK_WEAK;
+extern void bvk_stream_begin_frame(void) BVK_WEAK;
 
 
 #ifdef VK_USE_PLATFORM_XLIB_KHR
@@ -2068,7 +2074,23 @@ static int bvk_present_swapchain(int framebufferId)
 
 int rhi_init(int width, int height, void *host_addr, int host_size)
 {
-    return bvk_init(width, height, host_addr, (size_t)host_size);
+    if (!bvk_init(width, height, host_addr, (size_t)host_size))
+        return 0;
+    /* Split the caller's arena here (device in the head, stream in the tail)
+     * and initialise the stream, so the game only knows rhiInit. */
+    if (bvk_stream_init != NULL) {
+        if (host_size <= 0 ||
+            (size_t)host_size <= BVK_DEVICE_ARENA_BYTES ||
+            !bvk_stream_init(width, height,
+                             (uint8_t *)host_addr + BVK_DEVICE_ARENA_BYTES,
+                             (size_t)host_size - BVK_DEVICE_ARENA_BYTES)) {
+            bvk_shutdown();
+            return bvk_fail(BVK_RE_INIT,
+                            "stream init failed (arena smaller than the "
+                            "device split?)");
+        }
+    }
+    return 1;
 }
 
 void rhi_shutdown(void)
@@ -2096,10 +2118,15 @@ void rhi_flip(int id)
         g.lastFramebuffer = id;
 }
 
-void rhi_begin_frame(void)
+int rhi_begin_frame(void)
 {
-    if (!g.frameActive)
-        bvk_begin_frame(g.clearRgb);
+    if (!g.frameActive && !bvk_begin_frame(g.clearRgb))
+        return 0;
+    /* Reset the command stream with the frame so the host never calls the
+     * internal bvk_stream_* API. */
+    if (bvk_stream_begin_frame != NULL)
+        bvk_stream_begin_frame();
+    return 1;
 }
 
 void rhi_bind_framebuffer(int id)

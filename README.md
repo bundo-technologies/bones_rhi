@@ -57,6 +57,9 @@ game build.
 
 `src/vk/device.c` is the device/resources half (Vulkan 1.3 core, 15 RGBA8
 slots, one pipeline per command kind, an embedded-SPIR-V shader pair);
+`rhi_init` splits the caller's arena (device head, stream tail) and initialises
+the command stream, and `rhi_begin_frame` resets that stream every frame, so a
+host only ever calls the public `rhi_*` API;
 `src/vk/stream.c` translates the command stream and `present.c` wraps the
 headless present. The backend is headless by default: a frame renders into the
 offscreen framebuffer and the host reads it back. To show it on screen the host

@@ -17,7 +17,10 @@ _Static_assert(sizeof(BvkVertex) == 20, "BvkVertex must stay 20 bytes");
  * cabeça (bookkeeping) e o stream com a cauda (anel de vértices). */
 #define BVK_DEVICE_ARENA_BYTES (4u * 1024u * 1024u)
 
-/* Ciclo de vida. arena/size vêm do rhiInit; nada de malloc por recurso. */
+/* Ciclo de vida. arena/size vêm do rhiInit; nada de malloc por recurso.
+ * O rhi_init público divide a arena (device na cabeça, BVK_DEVICE_ARENA_BYTES;
+ * stream na cauda) e inicializa o stream, e o rhi_begin_frame reseta o stream
+ * a cada frame: o host não precisa (nem deve) chamar bvk_stream_*. */
 int  bvk_init(int width, int height, void *arena, size_t arena_size);
 void bvk_shutdown(void);
 
