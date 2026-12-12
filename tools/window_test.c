@@ -235,6 +235,73 @@ int main(void)
         }
     }
 
+    /* --- 30 Hz pacing: must present roughly every second display frame --- */
+    double median60 = 0.0;
+    {
+        double copy[FRAMES];
+        memcpy(copy, intervals + 1, sizeof(copy) - sizeof(double));
+        qsort(copy, FRAMES - 1, sizeof(double), compare_double);
+        median60 = copy[(FRAMES - 1) / 2];
+    }
+    if (!rhi_set_presentation_hz(30)) {
+        printf("window_test: FAIL could not switch to 30 Hz\n");
+        failures++;
+    }
+    const int targetPresents = 120;
+    double intervals30[512];
+    int presents30 = 0;
+    int frames30 = 0;
+    BvkSurfaceStats watch;
+    memset(&watch, 0, sizeof(watch));
+    bvk_surface_stats(&watch);
+    double lastPresent30 = now_ms();
+    while (presents30 < targetPresents && frames30 < 4000) {
+        frames30++;
+        while (XPending(display) > 0) {
+            XEvent event;
+            XNextEvent(display, &event);
+        }
+        RhiCmd cmds[2];
+        int count = 0;
+        fill_rect(&cmds[count++], 0, 0, WIDTH, HEIGHT, 0x00402020u);
+        int quadX = (frames30 * 5) % (WIDTH - 64);
+        textured_rect(&cmds[count++], 0, quadX, HEIGHT / 3, 64, 64, 32, 32,
+                      0xFFFFFFFFu);
+        bvk_begin_frame(0x000000u);
+        bvk_stream_begin_frame();
+        bvk_stream_submit(cmds, count);
+        if (!rhi_present(0))
+            failures++;
+        BvkSurfaceStats after;
+        memset(&after, 0, sizeof(after));
+        bvk_surface_stats(&after);
+        if (after.presents != watch.presents) {
+            double at = now_ms();
+            if (presents30 < 512)
+                intervals30[presents30] = at - lastPresent30;
+            presents30++;
+            lastPresent30 = at;
+            watch = after;
+        }
+    }
+    double median30 = 0.0;
+    if (presents30 > 2) {
+        /* Drop the first interval: it includes the mode switch. */
+        int measured = presents30 - 1;
+        if (measured > 512 - 1)
+            measured = 512 - 1;
+        double copy[512];
+        memcpy(copy, intervals30 + 1, sizeof(double) * (size_t)measured);
+        qsort(copy, (size_t)measured, sizeof(double), compare_double);
+        median30 = copy[measured / 2];
+    }
+    printf("window_test: 30 Hz phase %d presents in %d frames, median %.2f ms "
+           "(60 Hz median %.2f ms, ratio %.2f); refresh %d us, skip delay %d us\n",
+           presents30, frames30, median30, median60,
+           median60 > 0.0 ? median30 / median60 : 0.0,
+           watch.refresh_us, watch.pace_delay_us);
+    rhi_set_presentation_hz(60);
+
     double sorted[FRAMES];
     /* Frame 0 has no previous present to measure against. */
     memcpy(sorted, intervals + 1, sizeof(sorted) - sizeof(double));
@@ -260,8 +327,11 @@ int main(void)
            stats.submitted, stats.drawn, stats.dropped, stats.textures,
            stats.arenaBytes, rhi_last_error());
 
+    int pacing_ok = median60 > 0.0 && median30 >= median60 * 1.6 &&
+                    median30 <= median60 * 3.0;
+    printf("window_test: pacing %s\n", pacing_ok ? "ok" : "FAIL");
     int ok = failures == 0 && scissor_mismatches == 0 &&
-             surface.swapchain_creates >= 2;
+             surface.swapchain_creates >= 2 && pacing_ok;
     printf("window_test: %s\n", ok ? "ok" : "FAIL");
     bvk_detach_surface();
     bvk_shutdown();

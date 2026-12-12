@@ -46,6 +46,12 @@
  *             outColor = texel * color;
  */
 
+/* clock_gettime for the 30 Hz present pacing (see bvk_present_swapchain). */
+#if !defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE < 199309L
+#undef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 199309L
+#endif
+
 #include "device.h"
 
 /* Desktop present path: the surface comes from an X11 window, the platform the
@@ -58,6 +64,7 @@
 #include <vulkan/vulkan.h>
 #include <math.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -382,6 +389,15 @@ static struct {
     int swapchainCreates;
     int surfaceOutOfDate;
     int surfaceSuboptimal;
+    /* 30 Hz pacing: present roughly every second display frame, measured from
+     * the 60 Hz present cadence (FIFO_RELAXED only avoids stalls). */
+    uint64_t lastPresentNs;
+    uint64_t refreshNs;          /* median 60 Hz present interval (= vblank) */
+    uint64_t paceDelayNs;        /* 30 Hz skip delay (~1.9 display frames) */
+    uint64_t sampleNs[15];       /* recent 60 Hz intervals for the median */
+    int sampleCount;
+    int sampleIndex;
+    int presents;                /* swapchain presents actually queued */
 } g;
 
 /* stream.c (UX B) owns the real command counters. The symbol is weak so this
@@ -739,6 +755,9 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
     memset(&g, 0, sizeof(g));
     g.currentFramebuffer = -1;
     g.lastFramebuffer = -1;
+    /* 60 Hz until rhi_set_presentation_hz says otherwise; the preset also lets
+     * the pacing sample the vblank period from the start. */
+    g.presentationHz = 60;
     if (width <= 0 || height <= 0 || arena == NULL || arena_size == 0)
         return bvk_fail(BVK_RE_INIT, "invalid init arguments");
     g.width = width;
@@ -1914,6 +1933,84 @@ void bvk_detach_surface(void)
     g.swapchainCreates = 0;
     g.surfaceOutOfDate = 0;
     g.surfaceSuboptimal = 0;
+    g.lastPresentNs = 0;
+    g.refreshNs = 0;
+    g.paceDelayNs = 0;
+    g.sampleCount = 0;
+    g.sampleIndex = 0;
+    g.presents = 0;
+}
+
+static uint64_t bvk_monotonic_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* 30 Hz means half the display rate: skip roughly one display frame, then
+ * present. The acquire/present pair also eats part of a frame, and how much
+ * depends on the driver and compositor, so the skip delay adapts: if the
+ * achieved interval is under ~1.75 frames the delay grows, if it is over
+ * ~2.5 frames it shrinks. That converges on every-second-vblank pacing on any
+ * refresh instead of assuming the 60 Hz geometry. */
+static uint64_t bvk_display_frame_ns(void)
+{
+    return g.refreshNs ? g.refreshNs : 16666666ull;
+}
+
+/* Median of the sampled 60 Hz intervals: individual samples vary (a missed
+ * vblank doubles one), but the median stays on the display frame time. */
+static uint64_t bvk_sample_median(void)
+{
+    uint64_t values[15];
+    int count = g.sampleCount;
+    int i;
+    if (count == 0)
+        return 0;
+    for (i = 0; i < count; i++)
+        values[i] = g.sampleNs[i];
+    for (i = 1; i < count; i++) {
+        uint64_t value = values[i];
+        int j = i - 1;
+        while (j >= 0 && values[j] > value) {
+            values[j + 1] = values[j];
+            j--;
+        }
+        values[j + 1] = value;
+    }
+    return values[count / 2];
+}
+
+static int bvk_present_due(uint64_t now)
+{
+    uint64_t frame = bvk_display_frame_ns();
+    if (g.paceDelayNs == 0)
+        g.paceDelayNs = frame * 2ull - frame / 10ull;  /* ~1.9 display frames */
+    if (g.lastPresentNs == 0 || now - g.lastPresentNs >= g.paceDelayNs)
+        return 1;
+    return 0;
+}
+
+static void bvk_pacing_update(uint64_t done)
+{
+    uint64_t interval;
+    if (g.lastPresentNs == 0) {
+        g.lastPresentNs = done;
+        return;
+    }
+    interval = done - g.lastPresentNs;
+    if (g.presentationHz == 60) {
+        /* Sample the 60 Hz cadence; the median is the display frame time. */
+        if (interval > 4000000ull && interval < 100000000ull) {
+            g.sampleNs[g.sampleIndex] = interval;
+            g.sampleIndex = (g.sampleIndex + 1) % 15;
+            if (g.sampleCount < 15)
+                g.sampleCount++;
+            g.refreshNs = bvk_sample_median();
+        }
+    }
+    g.lastPresentNs = done;
 }
 
 static int bvk_present_swapchain(int framebufferId)
@@ -1924,6 +2021,11 @@ static int bvk_present_swapchain(int framebufferId)
         return 0;
     BvkFramebuffer *fb = &g.framebuffers[framebufferId];
     uint32_t slot = (uint32_t)(g.presentFrame % BVK_FRAMES_IN_FLIGHT);
+    uint64_t now = bvk_monotonic_ns();
+
+    /* 30 Hz: leave the frame rendered offscreen and skip this present. */
+    if (g.presentationHz == 30 && !bvk_present_due(now))
+        return 1;
 
     if (!bvk_check(vkWaitForFences(g.device, 1, &g.presentFences[slot],
                                    VK_TRUE, UINT64_MAX),
@@ -2051,6 +2153,8 @@ static int bvk_present_swapchain(int framebufferId)
     present.pImageIndices = &imageIndex;
     VkResult presented = vkQueuePresentKHR(g.queue, &present);
     g.presentFrame++;
+    g.presents++;
+    bvk_pacing_update(bvk_monotonic_ns());
     if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR) {
         if (presented == VK_ERROR_OUT_OF_DATE_KHR)
             g.surfaceOutOfDate++;
@@ -2158,6 +2262,10 @@ int rhi_set_presentation_hz(int hz)
     if (hz != 30 && hz != 60)
         return 0;
     g.presentationHz = hz;
+    g.paceDelayNs = 0;
+    g.lastPresentNs = 0;
+    g.sampleCount = 0;
+    g.sampleIndex = 0;
 #ifdef VK_USE_PLATFORM_XLIB_KHR
     if (g.swapchain != VK_NULL_HANDLE) {
         /* FIFO vs FIFO_RELAXED is fixed at swapchain creation. */
@@ -2214,6 +2322,9 @@ void bvk_surface_stats(BvkSurfaceStats *out)
     out->swapchain_creates = g.swapchainCreates;
     out->out_of_date = g.surfaceOutOfDate;
     out->suboptimal = g.surfaceSuboptimal;
+    out->presents = g.presents;
+    out->refresh_us = (int)(g.refreshNs / 1000ull);
+    out->pace_delay_us = (int)(g.paceDelayNs / 1000ull);
 }
 
 int rhi_last_error(void)

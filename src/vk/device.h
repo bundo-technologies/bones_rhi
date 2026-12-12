@@ -46,6 +46,9 @@ typedef struct {
     int swapchain_creates;
     int out_of_date;
     int suboptimal;
+    int presents;        /* presents actually queued (skipped ones excluded) */
+    int refresh_us;      /* measured display frame time, 0 until sampled */
+    int pace_delay_us;   /* current 30 Hz skip delay */
 } BvkSurfaceStats;
 
 void bvk_surface_stats(BvkSurfaceStats *out);

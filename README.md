@@ -72,10 +72,14 @@ SPIR-V 1.6, and this machine's RADV crashes inside `vkCreateGraphicsPipelines`
 on it. `make -C src/vk/shaders embed` uses `vulkan1.2` (SPIR-V 1.5), which every
 Vulkan 1.3 device accepts.
 
-`rhiSetPresentationHz(30)` selects `FIFO_RELAXED` when the driver offers it,
-but relaxed FIFO does **not** halve the present rate: it only lets a late frame
-tear instead of stalling. Hitting 30 Hz is the host's job — present every other
-frame. FIFO (60 Hz) is the default.
+`rhiSetPresentationHz(30)` selects `FIFO_RELAXED` when the driver offers it and
+paces the presents itself: relaxed FIFO only avoids stalls, it does **not**
+halve the rate, so the backend measures the display frame time from the 60 Hz
+cadence (median of recent present intervals) and skips presents until almost
+two frames have elapsed. 30 Hz therefore means every second vblank on a 60 Hz
+panel and on a 100+ Hz compositor alike. If the host starts directly in 30 Hz
+before any 60 Hz frame, the estimate falls back to 1/60 s. FIFO (60 Hz) is the
+default.
 
 Windowed tests, no game code involved:
 

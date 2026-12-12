@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #include "device.h"
@@ -151,20 +152,46 @@ int main(void)
     /* 30 Hz lane: switching the rate rebuilds the swapchain (FIFO_RELAXED
      * when the driver advertises it, else FIFO). */
     if (rhi_set_presentation_hz(30)) {
-        double start30 = now_ms();
+        /* 30 Hz skips presents inside the backend, so time the presents that
+         * actually happen (bvk_surface_stats.presents), not the loop. */
+        BvkSurfaceStats watch;
+        memset(&watch, 0, sizeof(watch));
+        bvk_surface_stats(&watch);
+        int presents30 = 0;
+        int frames30 = 0;
         int failures30 = 0;
-        for (int frame = 0; frame < 30; frame++) {
+        double last30 = now_ms();
+        double sum30 = 0.0;
+        double worst30 = 0.0;
+        while (presents30 < 30 && frames30 < 4000) {
+            frames30++;
             BvkVertex quad[6];
             fill_quad(quad, WIDTH, HEIGHT, 0x00335577u);
             if (!bvk_begin_frame(0x000000u) ||
                 !bvk_draw_batch(1, 0, NULL, quad, 6) ||
                 !rhi_present(0))
                 failures30++;
-            (void)now_ms();
+            BvkSurfaceStats after;
+            memset(&after, 0, sizeof(after));
+            bvk_surface_stats(&after);
+            if (after.presents != watch.presents) {
+                double at = now_ms();
+                if (presents30 > 0) {
+                    double dt = at - last30;
+                    sum30 += dt;
+                    if (dt > worst30)
+                        worst30 = dt;
+                }
+                presents30++;
+                last30 = at;
+                watch = after;
+            }
         }
-        double end30 = now_ms();
-        printf("swap_demo: 30 Hz lane 30 presents, failures=%d, mean %.2f ms\n",
-               failures30, (end30 - start30) / 30.0);
+        printf("swap_demo: 30 Hz lane %d presents in %d frames, failures=%d, "
+               "mean %.2f ms, worst %.2f ms (display %.2f ms, skip %.2f ms)\n",
+               presents30, frames30, failures30,
+               presents30 > 1 ? sum30 / (presents30 - 1) : 0.0, worst30,
+               watch.refresh_us / 1000.0, watch.pace_delay_us / 1000.0);
         rhi_set_presentation_hz(60);
     }
 
