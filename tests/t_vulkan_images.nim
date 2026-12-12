@@ -1,0 +1,365 @@
+## Image checks for the Vulkan backend, with no GPU required for the first half.
+##
+## Oracle: tests/ref_raster.nim, a literal implementation of
+## docs/RHI_CONTRACT.md §2-§3. The scenes below are built from plain RhiCmd
+## streams, so they never depend on the game repository.
+##
+## Divergence policy when a Vulkan device is present: geometry must match
+## EXACTLY (the set of painted pixels is identical) and colour is compared with
+## a tolerance of 1 per channel, because the GPU blend rounds differently from
+## the oracle's integer divide.
+##
+## Coverage: a fill-only sky gradient, four textured atlas quads (one tinted),
+## a constant-alpha quad, a cutout quad, a scissor clipping a quad, and
+## SpriteFont text through rhiTextFont with a synthetic font.
+##
+## Runs as `nimble testvk`. When src/vk/device.c is not in the tree yet (the UI
+## lane owns it) the Vulkan half is skipped with a message; the oracle and the
+## stream translation are still checked.
+
+import std/[os, strutils]
+
+import bones_rhi
+import text
+import ref_raster
+
+{.compile: "../src/vk/stream.c".}
+
+const
+  RepoRoot = parentDir(parentDir(currentSourcePath()))
+  DeviceSrc = RepoRoot / "src" / "vk" / "device.c"
+  ## Checked at compile time: the device backend is owned by the UI lane and
+  ## may not exist yet.
+  HasDevice = staticExec("test -f '" & DeviceSrc & "' && echo 1 || echo 0")
+    .strip == "1"
+
+type
+  BvkVertex = object
+    ## Mirrors the agreed C struct exactly (same field order and widths); the
+    ## C side owns the typedef, this is only the Nim view for the ABI calls.
+    x, y, u, v: int32
+    color: uint32
+
+  Batch = object
+    kind: uint32
+    slot: int
+    hasClip: bool
+    clip: array[4, int32]
+    verts: seq[BvkVertex]
+
+  Scene = object
+    name: string
+    width, height: int
+    clear: uint32
+    textures: seq[Texture]
+    cmds: seq[RhiCmd]
+
+static:
+  # x, y, u, v, color are five 4-byte fields: the real layout is 20 bytes, not
+  # the "16 bytes" the agreed interface note claims. Reported to coordination;
+  # the stream sizes its ring with sizeof, so either layout stays safe.
+  doAssert sizeof(BvkVertex) == 20, "BvkVertex layout changed"
+
+proc bvkStreamInit(width, height: cint, arena: pointer,
+                   arenaSize: csize_t): cint
+  {.importc: "bvk_stream_init".}
+proc bvkStreamBeginFrame() {.importc: "bvk_stream_begin_frame".}
+proc bvkStreamSubmit(cmds: ptr RhiCmd, count: cint): cint
+  {.importc: "bvk_stream_submit".}
+proc bvkStreamCounts(submitted, drawn, dropped: ptr int32)
+  {.importc: "bvk_stream_counts".}
+
+when not HasDevice:
+  ## The device backend is absent, so the stream's bvk_draw_batch calls land in
+  ## this recording sink instead of a Vulkan pipeline.
+  var captured: seq[Batch]
+
+  proc bvkDrawBatch(kind: uint32, slot: cint, scissor: ptr cint,
+                    verts: ptr BvkVertex, vertCount: cint): cint
+                    {.exportc: "bvk_draw_batch".} =
+    var b = Batch(kind: kind, slot: int(slot))
+    if scissor != nil:
+      b.hasClip = true
+      let clip = cast[ptr UncheckedArray[cint]](scissor)
+      for i in 0 ..< 4: b.clip[i] = clip[i]
+    let table = cast[ptr UncheckedArray[BvkVertex]](verts)
+    for i in 0 ..< int(vertCount):
+      b.verts.add table[i]
+    captured.add b
+    0
+
+# --- helpers ---------------------------------------------------------------
+
+proc texelCentreUv(x, y, w, h, texW, texH: int):
+    tuple[u0, v0, u1, v1: int32] =
+  ## Same mapping the game uses for atlas sprites: both ends at texel centres.
+  (u0: int32(((2 * x + 1) * 65536) div (2 * texW)),
+   v0: int32(((2 * y + 1) * 65536) div (2 * texH)),
+   u1: int32(((2 * (x + w) - 1) * 65536) div (2 * texW)),
+   v1: int32(((2 * (y + h) - 1) * 65536) div (2 * texH)))
+
+proc quad(kind: uint32, slot: int, x, y, w, h: int,
+          uv: tuple[u0, v0, u1, v1: int32], color: uint32): RhiCmd =
+  RhiCmd(kind: rhiWithSlot(kind, slot), x: int32(x), y: int32(y),
+         w: int32(w), h: int32(h), u0: uv.u0, v0: uv.v0, u1: uv.u1,
+         v1: uv.v1, color: color)
+
+proc solidQuad(kind: uint32, x, y, w, h: int, color: uint32): RhiCmd =
+  RhiCmd(kind: kind, x: int32(x), y: int32(y), w: int32(w),
+         h: int32(h), color: color)
+
+proc syntheticAtlas(): Texture =
+  ## 16x16, four 8x8 cells: solid blue, red/green checker, grey ramp whose left
+  ## half is transparent (cutout), half-transparent white.
+  var px = newSeq[uint32](16 * 16)
+  for y in 0 ..< 16:
+    for x in 0 ..< 16:
+      let cx = x div 8
+      let cy = y div 8
+      px[y * 16 + x] =
+        if cy == 0 and cx == 0: 0xFF0000FF'u32
+        elif cy == 0: (if (x + y) mod 2 == 0: 0xFFFF0000'u32 else: 0xFF00FF00'u32)
+        elif cx == 0: (if x mod 8 < 4: 0x00000000'u32
+                      else: 0xFF808080'u32 or (uint32(y * 8) shl 16))
+        else: 0x80FFFFFF'u32
+  initTexture(16, 16, px)
+
+proc syntheticFont(): RhiFont =
+  RhiFont(atlasSlot: 0, atlasWidth: 16, atlasHeight: 16, atlasY: 0,
+          lineHeight: 10, ascent: 8,
+          glyphs: @[
+            RhiGlyph(codepoint: 65, x: 0, y: 0, w: 6, h: 8,
+                     xOffset: 1, yOffset: 0, xAdvance: 7),
+            RhiGlyph(codepoint: 66, x: 8, y: 0, w: 6, h: 8,
+                     xOffset: 0, yOffset: 0, xAdvance: 6)])
+
+proc buildScenes(): seq[Scene] =
+  let atlas = syntheticAtlas()
+
+  var sky: seq[RhiCmd]
+  for band in 0 ..< 8:
+    let t = float(band) / 7.0
+    let r = int(80 + 120 * t)
+    let g = int(140 + 90 * t)
+    let b = int(220 + 35 * t)
+    sky.add solidQuad(RhiKindFillRect, 0, band * 8, 64, 8,
+                      uint32(r shl 16 or g shl 8 or b))
+  result.add Scene(name: "sky fills", width: 64, height: 64,
+                   clear: 0xFF000000'u32, textures: @[], cmds: sky)
+
+  var quads: seq[RhiCmd]
+  for i in 0 ..< 4:
+    let x = 4 + (i mod 2) * 12
+    let y = 4 + (i div 2) * 12
+    let sx = (i mod 2) * 8
+    let sy = (i div 2) * 8
+    quads.add quad(RhiKindTexturedQuad, 0, x, y, 8, 8,
+                   texelCentreUv(sx, sy, 8, 8, 16, 16),
+                   if i == 1: 0x80808080'u32 else: 0xFFFFFFFF'u32)
+  result.add Scene(name: "atlas quads", width: 64, height: 64,
+                   clear: 0xFF000000'u32, textures: @[atlas], cmds: quads)
+
+  var alpha: seq[RhiCmd]
+  alpha.add solidQuad(RhiKindFillRect, 0, 0, 64, 64, 0x00FFFFFF'u32)
+  alpha.add quad(RhiKindTexturedQuadAlpha, 0, 8, 8, 16, 16,
+                 texelCentreUv(8, 8, 8, 8, 16, 16), 0x80FFFFFF'u32)
+  result.add Scene(name: "constant alpha", width: 64, height: 64,
+                   clear: 0xFF000000'u32, textures: @[atlas], cmds: alpha)
+
+  var cutout: seq[RhiCmd]
+  cutout.add solidQuad(RhiKindFillRect, 0, 0, 64, 64, 0x00204060'u32)
+  cutout.add quad(RhiKindTexturedQuadUi, 0, 8, 8, 16, 16,
+                  texelCentreUv(0, 8, 8, 8, 16, 16), 0xFFFFFFFF'u32)
+  result.add Scene(name: "cutout", width: 64, height: 64,
+                   clear: 0xFF000000'u32, textures: @[atlas], cmds: cutout)
+
+  var clip: seq[RhiCmd]
+  clip.add solidQuad(RhiKindSetClip, 10, 10, 20, 20, 0)
+  clip.add quad(RhiKindTexturedQuad, 0, 0, 0, 40, 40,
+                texelCentreUv(8, 0, 8, 8, 16, 16), 0xFFFFFFFF'u32)
+  clip.add solidQuad(RhiKindResetClip, 0, 0, 0, 0, 0)
+  clip.add solidQuad(RhiKindFillRect, 50, 50, 10, 10, 0x00FF00FF'u32)
+  result.add Scene(name: "clip", width: 64, height: 64,
+                   clear: 0xFF000000'u32, textures: @[atlas], cmds: clip)
+
+  var textCmds: array[16, RhiCmd]
+  let font = syntheticFont()
+  let textCount = rhiTextFont(addr textCmds[0], 0, textCmds.len, font,
+                              8, 8, "AB", 1, 0xFFFFFFFF'u32)
+  result.add Scene(name: "spritefont text", width: 64, height: 64,
+                   clear: 0xFF000000'u32, textures: @[atlas],
+                   cmds: @(textCmds[0 ..< textCount]))
+
+# --- 1. the oracle itself --------------------------------------------------
+
+block oracleChecks:
+  let atlas = syntheticAtlas()
+  # Fill ignores the alpha byte and paints opaque RGB.
+  let fill = rasterize([solidQuad(RhiKindFillRect, 2, 2, 4, 4, 0x0070A0B0'u32)],
+                       [], 8, 8)
+  doAssert fill[2, 2] == 0xFF70A0B0'u32
+  doAssert fill[1, 2] == 0xFF000000'u32
+  # Clip restricts, reset restores.
+  let clipped = rasterize([
+      solidQuad(RhiKindSetClip, 2, 2, 2, 2, 0),
+      solidQuad(RhiKindFillRect, 0, 0, 8, 8, 0x00FF0000'u32),
+      solidQuad(RhiKindResetClip, 0, 0, 0, 0, 0),
+      solidQuad(RhiKindFillRect, 6, 6, 2, 2, 0x0000FF00'u32)], [], 8, 8)
+  doAssert clipped[2, 2] == 0xFFFF0000'u32
+  doAssert clipped[0, 0] == 0xFF000000'u32
+  doAssert clipped[6, 6] == 0xFF00FF00'u32
+  # Constant alpha 128 over white: (src + dst) / 2, rounded down.
+  let blended = rasterize([
+      solidQuad(RhiKindFillRect, 0, 0, 4, 4, 0x00FFFFFF'u32),
+      solidQuad(RhiKindBlendRect, 0, 0, 4, 4, 0x80000000'u32)], [], 4, 4)
+  doAssert blended[0, 0] == 0xFF7F7F7F'u32
+  # Nearest sampling at texel centres lands on the exact cell.
+  let textured = rasterize([
+      quad(RhiKindTexturedQuad, 0, 0, 0, 16, 16,
+           texelCentreUv(0, 0, 8, 8, 16, 16), 0xFFFFFFFF'u32)], [atlas], 16, 16)
+  doAssert textured[4, 4] == 0xFF0000FF'u32
+  # Cutout discards texels below alpha 0.5.
+  let cut = rasterize([
+      solidQuad(RhiKindFillRect, 0, 0, 16, 16, 0x00000000'u32),
+      quad(RhiKindTexturedQuadUi, 0, 0, 0, 16, 16,
+           texelCentreUv(0, 8, 8, 8, 16, 16), 0xFFFFFFFF'u32)], [atlas], 16, 16)
+  doAssert cut[0, 8] == 0xFF000000'u32      # transparent half discarded
+  doAssert cut[12, 8] != 0xFF000000'u32     # opaque half painted
+  echo "t_vulkan_images: oracle checks OK"
+
+# --- 2. stream translation (no GPU) ---------------------------------------
+
+block streamChecks:
+  var arena: array[8192 * 6, BvkVertex]
+  doAssert bvkStreamInit(64, 64, addr arena[0], csize_t(sizeof(arena))) == 0
+  when not HasDevice: captured.setLen(0)
+  bvkStreamBeginFrame()
+
+  var cmds = @[
+    # Two fills: same kind, slot, clip and alpha -> one batch.
+    solidQuad(RhiKindFillRect, 0, 0, 4, 4, 0x00112233'u32),
+    solidQuad(RhiKindFillRect, 4, 0, 4, 4, 0x00445566'u32),
+    # Clip then fill: new batch carrying the scissor.
+    solidQuad(RhiKindSetClip, 8, 8, 16, 16, 0),
+    solidQuad(RhiKindFillRect, 8, 8, 4, 4, 0x00778899'u32),
+    solidQuad(RhiKindResetClip, 0, 0, 0, 0, 0),
+    # Fully outside the clip would be dropped; this one is inside after reset.
+    quad(RhiKindTexturedQuad, 3, 20, 20, 4, 4,
+         texelCentreUv(0, 0, 8, 8, 16, 16), 0x80A0B0C0'u32),
+    # Constant alpha participates in the key.
+    solidQuad(RhiKindBlendRect, 0, 30, 4, 4, 0x80000000'u32),
+    solidQuad(RhiKindBlendRect, 4, 30, 4, 4, 0x40000000'u32),
+    # Empty quad and one outside the clip are dropped.
+    solidQuad(RhiKindFillRect, 0, 0, 0, 4, 0x00FFFFFF'u32),
+  ]
+  let batches = bvkStreamSubmit(addr cmds[0], cint(cmds.len))
+  var submitted, drawn, dropped: int32
+  bvkStreamCounts(addr submitted, addr drawn, addr dropped)
+  doAssert submitted == 9
+  doAssert drawn + dropped == submitted
+  doAssert dropped == 1
+  doAssert batches == 5
+  when not HasDevice:
+    doAssert captured.len == 5
+    # 2 fills merged into one batch of 12 vertices.
+    doAssert captured[0].kind == RhiKindFillRect
+    doAssert captured[0].verts.len == 12
+    doAssert not captured[0].hasClip
+    doAssert (captured[0].verts[0].x, captured[0].verts[0].y) == (0'i32, 0'i32)
+    doAssert (captured[0].verts[1].x, captured[0].verts[1].y) == (4'i32, 0'i32)
+    doAssert (captured[0].verts[2].x, captured[0].verts[2].y) == (4'i32, 4'i32)
+    # Second fill keeps its own colour.
+    doAssert captured[0].verts[6].color == 0xFF445566'u32
+    # Clip batch: scissor clamped and forwarded.
+    doAssert captured[1].hasClip
+    doAssert captured[1].clip == [8'i32, 8, 16, 16]
+    # Textured: UVs pass through, tint alpha forced opaque.
+    doAssert captured[2].slot == 3
+    doAssert captured[2].verts[0].u == texelCentreUv(0, 0, 8, 8, 16, 16).u0
+    doAssert captured[2].verts[0].color == 0xFFA0B0C0'u32
+    # Two blend batches, split by alpha.
+    doAssert captured[3].verts[0].color == 0x80000000'u32
+    doAssert captured[4].verts[0].color == 0x40000000'u32
+  echo "t_vulkan_images: stream translation OK"
+
+# --- 3. scenes against the oracle -----------------------------------------
+
+block sceneChecks:
+  let scenes = buildScenes()
+  doAssert scenes.len == 6
+  for scene in scenes:
+    let image = rasterize(scene.cmds, scene.textures, scene.width,
+                          scene.height, scene.clear)
+    # Every scene must actually paint something.
+    var painted = 0
+    for p in image.pixels:
+      if p != scene.clear: inc painted
+    doAssert painted > 0, scene.name & " painted nothing"
+  echo "t_vulkan_images: " & $scenes.len & " scenes built and rasterized"
+
+# --- 4. Vulkan comparison (skipped without the device backend) ------------
+
+when HasDevice:
+  {.compile: "../src/vk/device.c".}
+  {.compile: "../src/vk/present.c".}
+
+  proc bvkInit(width, height: cint, arena: pointer,
+               arenaSize: csize_t): cint {.importc: "bvk_init".}
+  proc bvkShutdown() {.importc: "bvk_shutdown".}
+  proc bvkTextureSlotSet(slot, width, height: cint,
+                         rgba: pointer): cint
+    {.importc: "bvk_texture_slot_set".}
+  proc bvkBeginFrame(clearRgb: uint32): cint {.importc: "bvk_begin_frame".}
+  proc bvkReady(): cint {.importc: "bvk_ready".}
+  proc bvkPresentHeadless(framebufferId: cint, dst: pointer,
+                          outWidth, outHeight: ptr cint): cint
+    {.importc: "bvk_present_headless".}
+
+  const
+    Width = 64
+    Height = 64
+    ArenaSize = 32 * 1024 * 1024
+
+  if bvkReady() == 0:
+    echo "t_vulkan_images: SKIP (Vulkan device not ready)"
+  else:
+    let arena = alloc0(ArenaSize)
+    doAssert bvkInit(cint(Width), cint(Height), arena,
+                     csize_t(ArenaSize div 2)) == 0
+    # The stream ring takes the tail of the arena, the device the head.
+    doAssert bvkStreamInit(cint(Width), cint(Height),
+                           cast[pointer](cast[uint](arena) +
+                                         uint(ArenaSize div 2)),
+                           csize_t(ArenaSize div 2)) == 0
+    var worst = 0
+    var worstScene = ""
+    let scenes = buildScenes()
+    for scene in scenes:
+      let expected = rasterize(scene.cmds, scene.textures, scene.width,
+                               scene.height, scene.clear)
+      var textureSlot = 0
+      for tex in scene.textures:
+        doAssert bvkTextureSlotSet(cint(textureSlot), cint(tex.width),
+                                   cint(tex.height),
+                                   addr tex.pixels[0]) == 0
+        inc textureSlot
+      doAssert bvkBeginFrame(scene.clear and 0x00FFFFFF'u32) == 0
+      bvkStreamBeginFrame()
+      discard bvkStreamSubmit(addr scene.cmds[0], cint(scene.cmds.len))
+      var actual = initFramebuffer(scene.width, scene.height)
+      var outW, outH: cint
+      doAssert bvkPresentHeadless(0, addr actual.pixels[0],
+                                  addr outW, addr outH) == 0
+      doAssert int(outW) == scene.width and int(outH) == scene.height
+      doAssert geometryMatches(expected, actual, scene.clear),
+        scene.name & ": geometry diverged"
+      let diff = maxChannelDiff(expected, actual)
+      doAssert diff <= 1, scene.name & ": colour diff " & $diff
+      if diff > worst:
+        worst = diff
+        worstScene = scene.name
+    bvkShutdown()
+    echo "t_vulkan_images: " & $scenes.len & " scenes match, max channel diff " &
+      $worst & (if worstScene.len > 0: " (" & worstScene & ")" else: "")
+else:
+  echo "t_vulkan_images: SKIP Vulkan comparison (src/vk/device.c not in the tree yet)"

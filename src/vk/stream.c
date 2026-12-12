@@ -1,0 +1,284 @@
+/* src/vk/stream.c
+ *
+ * Command-stream translation for the Vulkan backend: RhiCmd -> BvkVertex.
+ *
+ * Owned by the UX lane. src/vk/device.c/.h and src/rhi_vulkan.nim belong to
+ * the UI lane; this file never edits them.
+ *
+ * Contract (docs/RHI_CONTRACT.md §2): quads may only be batched in contiguous
+ * runs with identical kind, texture slot, clip and alpha. Each quad becomes
+ * two triangles (six vertices) with integer positions, the command's 16.16 UVs
+ * and its tint/alpha in BvkVertex.color. Vertices come from one persistent
+ * ring that is reset at the start of every frame: no allocation per frame.
+ *
+ * The clip is the scissor state from rhiSetClip/rhiResetClip, clamped to the
+ * output resolution and handed to bvk_draw_batch for each batch (NULL when it
+ * covers the whole screen). Quads entirely outside the clip, empty quads and
+ * quads that do not fit in the ring are dropped and counted.
+ *
+ * Statistics follow RhiStats: submitted counts every command, drawn counts the
+ * commands that produced output (a quad whose batch was emitted, or a clip
+ * state change), dropped counts discarded commands, so drawn + dropped ==
+ * submitted.
+ *
+ * bvk_stream_init takes a dedicated region of the host arena for the vertex
+ * ring; the Vulkan device suballocates its own resources from the rest.
+ */
+
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+
+#include "../../bindings/rhi.h"
+
+#if defined(__has_include)
+#  if __has_include("device.h")
+#    include "device.h"
+#    define BVK_HAVE_DEVICE_H 1
+#  endif
+#endif
+
+#ifndef BVK_HAVE_DEVICE_H
+/* device.h is not in the tree yet (the UI lane owns it). This is the agreed
+ * internal interface copied verbatim; keep it in sync until the header lands. */
+typedef struct {
+    int32_t  x, y;      /* pixel position, top-left origin */
+    int32_t  u, v;      /* UV in 16.16 fixed point (RHI_UV_SCALE = 65536) */
+    uint32_t color;     /* tint 0xAARRGGBB */
+} BvkVertex;            /* 16 bytes, no padding */
+
+int bvk_draw_batch(uint32_t kind, int slot, const int scissor[4],
+                   const BvkVertex *verts, int vertCount);
+#endif
+
+#define BVK_VERT_CAPACITY (RHI_MAX_COMMANDS * 6)
+
+typedef struct {
+    int width, height;
+
+    BvkVertex *verts;
+    int vertCount, vertCapacity;
+
+    int32_t submitted, drawn, dropped;
+
+    int clipX, clipY, clipW, clipH;
+
+    uint32_t batchKind;
+    int batchSlot;
+    int batchAlpha;
+    int batchClip[4];
+    int batchHasClip;
+    int batchStart;
+    int batchLen;
+    int batches;
+} BvkStream;
+
+static BvkStream g_stream;
+static int g_streamReady;
+
+static int clip_is_full(const BvkStream *s) {
+    return s->clipX == 0 && s->clipY == 0 &&
+           s->clipW == s->width && s->clipH == s->height;
+}
+
+static void flush_batch(void) {
+    if (g_stream.batchLen <= 0)
+        return;
+    bvk_draw_batch(g_stream.batchKind, g_stream.batchSlot,
+                   g_stream.batchHasClip ? g_stream.batchClip : NULL,
+                   g_stream.verts + g_stream.batchStart, g_stream.batchLen);
+    g_stream.batches++;
+    g_stream.batchLen = 0;
+}
+
+static void prepare_batch(uint32_t kind, int slot, int alpha) {
+    const int clip[4] = { g_stream.clipX, g_stream.clipY,
+                          g_stream.clipW, g_stream.clipH };
+    if (g_stream.batchLen > 0 &&
+        (g_stream.batchKind != kind || g_stream.batchSlot != slot ||
+         g_stream.batchAlpha != alpha ||
+         memcmp(g_stream.batchClip, clip, sizeof(clip)) != 0)) {
+        flush_batch();
+    }
+    if (g_stream.batchLen == 0) {
+        g_stream.batchKind = kind;
+        g_stream.batchSlot = slot;
+        g_stream.batchAlpha = alpha;
+        memcpy(g_stream.batchClip, clip, sizeof(clip));
+        g_stream.batchHasClip = !clip_is_full(&g_stream);
+        g_stream.batchStart = g_stream.vertCount;
+    }
+}
+
+static void push_vertex(int32_t x, int32_t y, int32_t u, int32_t v,
+                        uint32_t color) {
+    BvkVertex *out = &g_stream.verts[g_stream.vertCount++];
+    out->x = x;
+    out->y = y;
+    out->u = u;
+    out->v = v;
+    out->color = color;
+}
+
+static void emit_quad(const RhiCmd *c, uint32_t kind, int slot,
+                      uint32_t color) {
+    int32_t x0, y0, x1, y1;
+    int32_t u0, v0, u1, v1;
+
+    if (c->w <= 0 || c->h <= 0) {
+        g_stream.dropped++;
+        return;
+    }
+    x0 = c->x;
+    y0 = c->y;
+    x1 = c->x + c->w;
+    y1 = c->y + c->h;
+
+    /* Fully outside the scissor (or an empty one): nothing to draw. */
+    if (g_stream.clipW <= 0 || g_stream.clipH <= 0 ||
+        x1 <= g_stream.clipX || x0 >= g_stream.clipX + g_stream.clipW ||
+        y1 <= g_stream.clipY || y0 >= g_stream.clipY + g_stream.clipH) {
+        g_stream.dropped++;
+        return;
+    }
+    if (g_stream.vertCount + 6 > g_stream.vertCapacity) {
+        g_stream.dropped++;
+        return;
+    }
+
+    prepare_batch(kind, slot, (int)(color >> 24));
+
+    if (kind == RHI_CMD_FILL_RECT || kind == RHI_CMD_BLEND_RECT) {
+        u0 = v0 = u1 = v1 = 0; /* solid: UV is unused */
+    } else {
+        u0 = c->u0;
+        v0 = c->v0;
+        u1 = c->u1;
+        v1 = c->v1;
+    }
+
+    /* Two triangles, counter-clockwise in a y-down space, matching
+     * (top-left, top-right, bottom-right) + (top-left, bottom-right,
+     * bottom-left). */
+    push_vertex(x0, y0, u0, v0, color);
+    push_vertex(x1, y0, u1, v0, color);
+    push_vertex(x1, y1, u1, v1, color);
+    push_vertex(x0, y0, u0, v0, color);
+    push_vertex(x1, y1, u1, v1, color);
+    push_vertex(x0, y1, u0, v1, color);
+
+    g_stream.batchLen += 6;
+    g_stream.drawn++;
+}
+
+int bvk_stream_init(int width, int height, void *arena, size_t arena_size) {
+    uintptr_t base;
+    int capacity;
+
+    if (width <= 0 || height <= 0 || arena == NULL)
+        return -1;
+    memset(&g_stream, 0, sizeof(g_stream));
+
+    base = (uintptr_t)arena;
+    base = (base + 15u) & ~(uintptr_t)15u;
+    arena_size -= (size_t)(base - (uintptr_t)arena);
+    capacity = (int)(arena_size / sizeof(BvkVertex));
+    if (capacity > BVK_VERT_CAPACITY)
+        capacity = BVK_VERT_CAPACITY;
+    if (capacity < 6)
+        return -1;
+
+    g_stream.width = width;
+    g_stream.height = height;
+    g_stream.verts = (BvkVertex *)base;
+    g_stream.vertCapacity = capacity;
+    g_stream.clipW = width;
+    g_stream.clipH = height;
+    g_streamReady = 1;
+    return 0;
+}
+
+void bvk_stream_begin_frame(void) {
+    if (!g_streamReady)
+        return;
+    g_stream.vertCount = 0;
+    g_stream.batchLen = 0;
+    g_stream.batchStart = 0;
+    g_stream.batches = 0;
+    g_stream.submitted = 0;
+    g_stream.drawn = 0;
+    g_stream.dropped = 0;
+    g_stream.clipX = 0;
+    g_stream.clipY = 0;
+    g_stream.clipW = g_stream.width;
+    g_stream.clipH = g_stream.height;
+}
+
+int bvk_stream_submit(const RhiCmd *cmds, int count) {
+    int i;
+
+    if (!g_streamReady || cmds == NULL || count <= 0)
+        return 0;
+
+    for (i = 0; i < count; i++) {
+        const RhiCmd *c = &cmds[i];
+        uint32_t kind = c->kind & RHI_CMD_KIND_MASK;
+        int slot = (int)((c->kind >> RHI_CMD_TEXTURE_SLOT_SHIFT) &
+                         (RHI_CMD_TEXTURE_SLOT_MASK >>
+                          RHI_CMD_TEXTURE_SLOT_SHIFT)) - 1;
+
+        g_stream.submitted++;
+        switch (kind) {
+        case RHI_CMD_FILL_RECT:
+            emit_quad(c, kind, slot,
+                      0xFF000000u | (c->color & 0x00FFFFFFu));
+            break;
+        case RHI_CMD_TEXTURED_QUAD:
+            /* Alpha comes from the texel; the byte stays opaque in the tint. */
+            emit_quad(c, kind, slot,
+                      0xFF000000u | (c->color & 0x00FFFFFFu));
+            break;
+        case RHI_CMD_BLEND_RECT:
+        case RHI_CMD_TEXTURED_QUAD_UI:
+        case RHI_CMD_TEXTURED_QUAD_ALPHA:
+            /* Constant command alpha is part of the batch key. */
+            emit_quad(c, kind, slot, c->color);
+            break;
+        case RHI_CMD_SET_CLIP: {
+            int x = c->x, y = c->y, w = c->w, h = c->h;
+            if (x < 0) { w += x; x = 0; }
+            if (y < 0) { h += y; y = 0; }
+            if (x + w > g_stream.width) w = g_stream.width - x;
+            if (y + h > g_stream.height) h = g_stream.height - y;
+            if (w < 0) w = 0;
+            if (h < 0) h = 0;
+            g_stream.clipX = x;
+            g_stream.clipY = y;
+            g_stream.clipW = w;
+            g_stream.clipH = h;
+            g_stream.drawn++;
+            break;
+        }
+        case RHI_CMD_RESET_CLIP:
+            g_stream.clipX = 0;
+            g_stream.clipY = 0;
+            g_stream.clipW = g_stream.width;
+            g_stream.clipH = g_stream.height;
+            g_stream.drawn++;
+            break;
+        default:
+            /* Unknown kind: the contract says the stream never carries one;
+             * count it as dropped instead of painting garbage. */
+            g_stream.dropped++;
+            break;
+        }
+    }
+    flush_batch();
+    return g_stream.batches;
+}
+
+void bvk_stream_counts(int32_t *submitted, int32_t *drawn, int32_t *dropped) {
+    if (submitted) *submitted = g_stream.submitted;
+    if (drawn) *drawn = g_stream.drawn;
+    if (dropped) *dropped = g_stream.dropped;
+}
