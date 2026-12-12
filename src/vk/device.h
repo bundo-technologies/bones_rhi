@@ -21,6 +21,21 @@ _Static_assert(sizeof(BvkVertex) == 20, "BvkVertex must stay 20 bytes");
 int  bvk_init(int width, int height, void *arena, size_t arena_size);
 void bvk_shutdown(void);
 
+/* Janela nativa para o caminho de apresentação em desktop (X11 por enquanto).
+ * `display` é o Display* do Xlib, `window` o Window (xid). Sem superfície
+ * anexada o backend continua headless: o frame termina na imagem offscreen e
+ * bvk_read_pixels segue funcionando. */
+typedef struct {
+    void          *display;
+    unsigned long  window;
+} BvkNativeWindow;
+
+/* Cria superfície + swapchain (FIFO; FIFO_RELAXED quando hz = 30) e passa a
+ * apresentar no rhi_present. width/height <= 0 usam o tamanho do init.
+ * Retorna 1 em sucesso, 0 em falha (log em stderr, backend segue headless). */
+int  bvk_attach_surface(const BvkNativeWindow *native, int width, int height);
+void bvk_detach_surface(void);
+
 /* Slots 0..14, RGBA8 (A8R8G8B8 linear), sem mip, clamp, nearest.
  * pitch = width*4. Largura/altura <= 4096. */
 int  bvk_texture_slot_set(int slot, int width, int height, const void *rgba);
@@ -36,7 +51,8 @@ int  bvk_draw_batch(uint32_t kind, int slot, const int scissor[4],
 
 int  bvk_end_frame(int framebufferId);
 
-/* Fase 1 (headless): lê o framebuffer para dst (RGBA8). */
+/* Lê o último framebuffer para dst (RGBA8). Funciona com ou sem swapchain
+ * anexada: a imagem offscreen continua sendo a fonte do readback. */
 int  bvk_read_pixels(void *dst, int *outWidth, int *outHeight);
 
 int  bvk_ready(void);

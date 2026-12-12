@@ -21,9 +21,13 @@
  *    pads at load time (see the pitch comments in the game's render/texture.nim
  *    and render/font.nim) and rejecting here would only add a second place to
  *    keep in sync. Vulkan has no pitch requirement, so nothing is lost.
- *  - Presentation is headless in phase 1: there is no swapchain. A frame
+ *  - Presentation is headless until a native window is attached: a frame
  *    renders into the offscreen framebuffer image and bvk_read_pixels copies
- *    it back for tests, so rhiPresent is a no-op beyond ending the frame.
+ *    it back for tests. bvk_attach_surface creates an X11 surface and a
+ *    swapchain; from then on rhi_present blits the framebuffer image into the
+ *    acquired swapchain image and presents it with vblank pacing. Detaching
+ *    (or failing to attach) keeps the headless behaviour, so the image gates
+ *    run unchanged.
  *  - Constant-alpha blending of the RSX is expressed as per-vertex SRC_ALPHA:
  *    for one uniform alpha value the two are mathematically identical.
  *
@@ -44,6 +48,13 @@
 
 #include "device.h"
 
+/* Desktop present path: the surface comes from an X11 window, the platform the
+ * Linux host and the RPCS3 test box both use. Define BVK_NO_XLIB to build the
+ * backend headless-only on a system without the Xlib headers. */
+#if !defined(BVK_NO_XLIB) && !defined(VK_USE_PLATFORM_XLIB_KHR)
+#define VK_USE_PLATFORM_XLIB_KHR 1
+#endif
+
 #include <vulkan/vulkan.h>
 #include <math.h>
 #include <stdio.h>
@@ -55,6 +66,7 @@
 #define BVK_RING_BYTES (2u * 1024u * 1024u)   /* 1 MiB per in-flight frame */
 #define BVK_MAX_BATCHES 2048
 #define BVK_MAX_DIM 4096
+#define BVK_MAX_SWAPCHAIN_IMAGES 8
 
 /* rhi_error values (bindings/rhi.h). */
 #define BVK_RE_INIT 1
@@ -345,6 +357,27 @@ static struct {
 
     BvkBatch *batches;
     int batchCount;
+
+    /* Desktop present path (X11). All zero until bvk_attach_surface. */
+    int desktopSurface;          /* instance has surface + xlib extensions */
+    int swapchainSupported;      /* device created with VK_KHR_swapchain */
+    int surfaceAttached;
+    void *nativeDisplay;
+    uint64_t nativeWindow;
+    VkSurfaceKHR surface;
+    VkSwapchainKHR swapchain;
+    VkFormat swapchainFormat;
+    uint32_t swapchainImageCount;
+    VkImage swapchainImages[BVK_MAX_SWAPCHAIN_IMAGES];
+    VkImageView swapchainViews[BVK_MAX_SWAPCHAIN_IMAGES];
+    uint32_t swapchainWidth;
+    uint32_t swapchainHeight;
+    VkCommandBuffer presentCommands[BVK_FRAMES_IN_FLIGHT];
+    VkSemaphore imageAvailable[BVK_FRAMES_IN_FLIGHT];
+    VkSemaphore renderFinished[BVK_FRAMES_IN_FLIGHT];
+    VkFence presentFences[BVK_FRAMES_IN_FLIGHT];
+    uint64_t presentFrame;
+    int presentationHz;
 } g;
 
 /* stream.c (UX B) owns the real command counters. The symbol is weak so this
@@ -357,6 +390,13 @@ static struct {
 #endif
 extern void bvk_stream_counts(int32_t *submitted, int32_t *drawn,
                               int32_t *dropped) BVK_WEAK;
+
+
+#ifdef VK_USE_PLATFORM_XLIB_KHR
+static int bvk_swapchain_create(int width, int height);
+static void bvk_swapchain_destroy(void);
+static int bvk_present_swapchain(int framebufferId);
+#endif
 
 static void bvk_log(const char *message)
 {
@@ -693,6 +733,14 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
         return bvk_fail(BVK_RE_INIT, "invalid init arguments");
     g.width = width;
     g.height = height;
+    /* The arrays behind ppEnabledExtensionNames must outlive the
+     * vkCreateInstance/vkCreateDevice calls, so they live at function scope. */
+#ifdef VK_USE_PLATFORM_XLIB_KHR
+    const char *instanceExtensions[2];
+    uint32_t instanceExtensionCount = 0;
+#endif
+    const char *deviceExtensions[1];
+    uint32_t deviceExtensionCount = 0;
     g.arena.base = (uint8_t *)arena;
     g.arena.size = arena_size;
     g.arena.used = 0;
@@ -717,6 +765,41 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
     VkInstanceCreateInfo instanceInfo = {0};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     instanceInfo.pApplicationInfo = &app;
+#ifdef VK_USE_PLATFORM_XLIB_KHR
+    {
+        uint32_t available = 0;
+        VkExtensionProperties *properties = NULL;
+        if (vkEnumerateInstanceExtensionProperties(NULL, &available, NULL) ==
+                VK_SUCCESS && available > 0) {
+            properties = calloc(available, sizeof(*properties));
+            if (properties != NULL &&
+                vkEnumerateInstanceExtensionProperties(NULL, &available,
+                                                       properties) == VK_SUCCESS) {
+                int surface = 0;
+                int xlib = 0;
+                for (uint32_t i = 0; i < available; i++) {
+                    if (strcmp(properties[i].extensionName,
+                               VK_KHR_SURFACE_EXTENSION_NAME) == 0)
+                        surface = 1;
+                    if (strcmp(properties[i].extensionName,
+                               VK_KHR_XLIB_SURFACE_EXTENSION_NAME) == 0)
+                        xlib = 1;
+                }
+                if (surface && xlib) {
+                    instanceExtensions[instanceExtensionCount++] =
+                        VK_KHR_SURFACE_EXTENSION_NAME;
+                    instanceExtensions[instanceExtensionCount++] =
+                        VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
+                    g.desktopSurface = 1;
+                }
+            }
+            free(properties);
+        }
+        instanceInfo.enabledExtensionCount = instanceExtensionCount;
+        instanceInfo.ppEnabledExtensionNames =
+            instanceExtensionCount ? instanceExtensions : NULL;
+    }
+#endif
     const char *validation = getenv("BVK_VALIDATION");
     const char *validationLayer = "VK_LAYER_KHRONOS_validation";
     if (validation != NULL && validation[0] != '0') {
@@ -833,6 +916,33 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
     queueInfo.pQueuePriorities = &priority;
     deviceInfo.queueCreateInfoCount = 1;
     deviceInfo.pQueueCreateInfos = &queueInfo;
+    {
+        uint32_t available = 0;
+        VkExtensionProperties *properties = NULL;
+        if (g.desktopSurface &&
+            vkEnumerateDeviceExtensionProperties(g.physical, NULL, &available,
+                                                 NULL) == VK_SUCCESS &&
+            available > 0) {
+            properties = calloc(available, sizeof(*properties));
+            if (properties != NULL &&
+                vkEnumerateDeviceExtensionProperties(g.physical, NULL,
+                                                     &available,
+                                                     properties) == VK_SUCCESS) {
+                for (uint32_t i = 0; i < available; i++)
+                    if (strcmp(properties[i].extensionName,
+                               VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) {
+                        deviceExtensions[deviceExtensionCount++] =
+                            VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+                        g.swapchainSupported = 1;
+                        break;
+                    }
+            }
+            free(properties);
+        }
+        deviceInfo.enabledExtensionCount = deviceExtensionCount;
+        deviceInfo.ppEnabledExtensionNames =
+            deviceExtensionCount ? deviceExtensions : NULL;
+    }
     if (!bvk_check(vkCreateDevice(g.physical, &deviceInfo, NULL, &g.device),
                    BVK_RE_INIT, "vkCreateDevice"))
         return 0;
@@ -997,6 +1107,7 @@ void bvk_shutdown(void)
 {
     if (g.device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(g.device);
+        bvk_detach_surface();
         for (int i = 0; i < 15; i++)
             bvk_destroy_texture(&g.textures[i]);
         bvk_destroy_texture(&g.dummy);
@@ -1466,6 +1577,473 @@ int bvk_read_pixels(void *dst, int *outWidth, int *outHeight)
     return 1;
 }
 
+
+/* ------------------------------------------------------------------------- */
+/* Desktop present path: X11 surface + swapchain.                            */
+/*                                                                           */
+/* Everything here is inert until bvk_attach_surface; the headless image     */
+/* gates keep using the offscreen framebuffer + readback path.              */
+/* ------------------------------------------------------------------------- */
+
+#ifdef VK_USE_PLATFORM_XLIB_KHR
+
+static void bvk_present_resources_destroy(void)
+{
+    for (int i = 0; i < BVK_FRAMES_IN_FLIGHT; i++) {
+        if (g.imageAvailable[i] != VK_NULL_HANDLE) {
+            vkDestroySemaphore(g.device, g.imageAvailable[i], NULL);
+            g.imageAvailable[i] = VK_NULL_HANDLE;
+        }
+        if (g.renderFinished[i] != VK_NULL_HANDLE) {
+            vkDestroySemaphore(g.device, g.renderFinished[i], NULL);
+            g.renderFinished[i] = VK_NULL_HANDLE;
+        }
+        if (g.presentFences[i] != VK_NULL_HANDLE) {
+            vkDestroyFence(g.device, g.presentFences[i], NULL);
+            g.presentFences[i] = VK_NULL_HANDLE;
+        }
+    }
+    if (g.presentCommands[0] != VK_NULL_HANDLE) {
+        vkFreeCommandBuffers(g.device, g.commandPool, BVK_FRAMES_IN_FLIGHT,
+                             g.presentCommands);
+        for (int i = 0; i < BVK_FRAMES_IN_FLIGHT; i++)
+            g.presentCommands[i] = VK_NULL_HANDLE;
+    }
+}
+
+static int bvk_present_resources_create(void)
+{
+    VkSemaphoreCreateInfo semaphoreInfo = {0};
+    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    VkFenceCreateInfo fenceInfo = {0};
+    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    /* Signalled so the first wait before a submit returns immediately. */
+    fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    for (int i = 0; i < BVK_FRAMES_IN_FLIGHT; i++) {
+        if (!bvk_check(vkCreateSemaphore(g.device, &semaphoreInfo, NULL,
+                                         &g.imageAvailable[i]),
+                       BVK_RE_PRESENT, "vkCreateSemaphore(image available)"))
+            return 0;
+        if (!bvk_check(vkCreateSemaphore(g.device, &semaphoreInfo, NULL,
+                                         &g.renderFinished[i]),
+                       BVK_RE_PRESENT, "vkCreateSemaphore(render finished)"))
+            return 0;
+        if (!bvk_check(vkCreateFence(g.device, &fenceInfo, NULL,
+                                     &g.presentFences[i]),
+                       BVK_RE_PRESENT, "vkCreateFence(present)"))
+            return 0;
+    }
+    VkCommandBufferAllocateInfo allocInfo = {0};
+    allocInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocInfo.commandPool = g.commandPool;
+    allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocInfo.commandBufferCount = BVK_FRAMES_IN_FLIGHT;
+    return bvk_check(vkAllocateCommandBuffers(g.device, &allocInfo,
+                                              g.presentCommands),
+                     BVK_RE_PRESENT, "vkAllocateCommandBuffers(present)");
+}
+
+static void bvk_swapchain_destroy(void)
+{
+    for (uint32_t i = 0; i < g.swapchainImageCount; i++) {
+        if (g.swapchainViews[i] != VK_NULL_HANDLE) {
+            vkDestroyImageView(g.device, g.swapchainViews[i], NULL);
+            g.swapchainViews[i] = VK_NULL_HANDLE;
+        }
+    }
+    g.swapchainImageCount = 0;
+    if (g.swapchain != VK_NULL_HANDLE) {
+        vkDestroySwapchainKHR(g.device, g.swapchain, NULL);
+        g.swapchain = VK_NULL_HANDLE;
+    }
+}
+
+static int bvk_swapchain_create(int width, int height)
+{
+    VkSurfaceCapabilitiesKHR caps;
+    if (!bvk_check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.physical,
+                                                             g.surface, &caps),
+                   BVK_RE_PRESENT, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
+        return 0;
+    if ((caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0)
+        return bvk_fail(BVK_RE_PRESENT,
+                        "surface does not support TRANSFER_DST images");
+
+    /* Format: X11 prefers BGRA byte order, which a straight byte copy of the
+     * A8R8G8B8 textures already matches. Fall back to RGBA when the surface
+     * only advertises that, and let the blit convert channels. */
+    uint32_t formatCount = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g.physical, g.surface, &formatCount,
+                                         NULL);
+    if (formatCount == 0)
+        return bvk_fail(BVK_RE_PRESENT, "surface has no formats");
+    VkSurfaceFormatKHR *formats = calloc(formatCount, sizeof(*formats));
+    if (formats == NULL)
+        return bvk_fail(BVK_RE_PRESENT, "out of host memory");
+    vkGetPhysicalDeviceSurfaceFormatsKHR(g.physical, g.surface, &formatCount,
+                                         formats);
+    VkSurfaceFormatKHR chosen = formats[0];
+    int haveChoice = 0;
+    for (uint32_t i = 0; i < formatCount && !haveChoice; i++)
+        if (formats[i].format == VK_FORMAT_B8G8R8A8_UNORM &&
+            formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+            chosen = formats[i];
+            haveChoice = 1;
+        }
+    for (uint32_t i = 0; i < formatCount && !haveChoice; i++)
+        if (formats[i].format == VK_FORMAT_R8G8B8A8_UNORM &&
+            formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+            chosen = formats[i];
+            haveChoice = 1;
+        }
+    free(formats);
+
+    /* Present mode: FIFO is always available and paces on vblank (60 Hz). The
+     * 30 Hz target asks for FIFO_RELAXED when the driver offers it; a display
+     * that only exposes FIFO keeps it, and the host cadence still decides how
+     * often a frame is presented. */
+    VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    uint32_t modeCount = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(g.physical, g.surface,
+                                              &modeCount, NULL);
+    if (modeCount > 0) {
+        VkPresentModeKHR *modes = calloc(modeCount, sizeof(*modes));
+        if (modes != NULL) {
+            vkGetPhysicalDeviceSurfacePresentModesKHR(g.physical, g.surface,
+                                                      &modeCount, modes);
+            if (g.presentationHz == 30)
+                for (uint32_t i = 0; i < modeCount; i++)
+                    if (modes[i] == VK_PRESENT_MODE_FIFO_RELAXED_KHR)
+                        presentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+            free(modes);
+        }
+    }
+
+    VkExtent2D extent;
+    if (caps.currentExtent.width != UINT32_MAX) {
+        extent = caps.currentExtent;
+    } else {
+        if (width <= 0) width = g.width;
+        if (height <= 0) height = g.height;
+        if ((uint32_t)width < caps.minImageExtent.width)
+            width = (int)caps.minImageExtent.width;
+        if ((uint32_t)width > caps.maxImageExtent.width)
+            width = (int)caps.maxImageExtent.width;
+        if ((uint32_t)height < caps.minImageExtent.height)
+            height = (int)caps.minImageExtent.height;
+        if ((uint32_t)height > caps.maxImageExtent.height)
+            height = (int)caps.maxImageExtent.height;
+        extent.width = (uint32_t)width;
+        extent.height = (uint32_t)height;
+    }
+
+    uint32_t imageCount = caps.minImageCount + 1;
+    if (caps.maxImageCount > 0 && imageCount > caps.maxImageCount)
+        imageCount = caps.maxImageCount;
+    if (imageCount > BVK_MAX_SWAPCHAIN_IMAGES)
+        imageCount = BVK_MAX_SWAPCHAIN_IMAGES;
+
+    VkCompositeAlphaFlagBitsKHR composite = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if ((caps.supportedCompositeAlpha & composite) == 0) {
+        const VkCompositeAlphaFlagBitsKHR options[] = {
+            VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+        };
+        for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); i++)
+            if (caps.supportedCompositeAlpha & options[i]) {
+                composite = options[i];
+                break;
+            }
+    }
+
+    VkSwapchainCreateInfoKHR info = {0};
+    info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    info.surface = g.surface;
+    info.minImageCount = imageCount;
+    info.imageFormat = chosen.format;
+    info.imageColorSpace = chosen.colorSpace;
+    info.imageExtent = extent;
+    info.imageArrayLayers = 1;
+    info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    info.preTransform = caps.currentTransform;
+    info.compositeAlpha = composite;
+    info.presentMode = presentMode;
+    info.clipped = VK_TRUE;
+    info.oldSwapchain = g.swapchain;
+
+    VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+    if (!bvk_check(vkCreateSwapchainKHR(g.device, &info, NULL, &swapchain),
+                   BVK_RE_PRESENT, "vkCreateSwapchainKHR"))
+        return 0;
+
+    uint32_t actual = 0;
+    vkGetSwapchainImagesKHR(g.device, swapchain, &actual, NULL);
+    if (actual == 0 || actual > BVK_MAX_SWAPCHAIN_IMAGES) {
+        vkDestroySwapchainKHR(g.device, swapchain, NULL);
+        return bvk_fail(BVK_RE_PRESENT,
+                        "swapchain image count outside the 1..8 range");
+    }
+    VkImage images[BVK_MAX_SWAPCHAIN_IMAGES];
+    VkImageView views[BVK_MAX_SWAPCHAIN_IMAGES];
+    memset(views, 0, sizeof(views));
+    if (!bvk_check(vkGetSwapchainImagesKHR(g.device, swapchain, &actual, images),
+                   BVK_RE_PRESENT, "vkGetSwapchainImagesKHR")) {
+        vkDestroySwapchainKHR(g.device, swapchain, NULL);
+        return 0;
+    }
+    for (uint32_t i = 0; i < actual; i++) {
+        VkImageViewCreateInfo viewInfo = {0};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = images[i];
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = chosen.format;
+        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.levelCount = 1;
+        viewInfo.subresourceRange.layerCount = 1;
+        if (!bvk_check(vkCreateImageView(g.device, &viewInfo, NULL, &views[i]),
+                       BVK_RE_PRESENT, "vkCreateImageView(swapchain)")) {
+            for (uint32_t j = 0; j < i; j++)
+                vkDestroyImageView(g.device, views[j], NULL);
+            vkDestroySwapchainKHR(g.device, swapchain, NULL);
+            return 0;
+        }
+    }
+
+    /* Replace the previous chain (created above with oldSwapchain). */
+    if (g.swapchain != VK_NULL_HANDLE)
+        vkDeviceWaitIdle(g.device);
+    bvk_swapchain_destroy();
+    g.swapchain = swapchain;
+    g.swapchainFormat = chosen.format;
+    g.swapchainWidth = extent.width;
+    g.swapchainHeight = extent.height;
+    g.swapchainImageCount = actual;
+    for (uint32_t i = 0; i < actual; i++) {
+        g.swapchainImages[i] = images[i];
+        g.swapchainViews[i] = views[i];
+    }
+    {
+        char message[160];
+        snprintf(message, sizeof(message),
+                 "swapchain %ux%u, %u images, format %d, mode %d",
+                 extent.width, extent.height, actual, (int)chosen.format,
+                 (int)presentMode);
+        bvk_log(message);
+    }
+    return 1;
+}
+
+int bvk_attach_surface(const BvkNativeWindow *native, int width, int height)
+{
+    if (!g.ready)
+        return bvk_fail(BVK_RE_INIT, "bvk_attach_surface before bvk_init");
+    if (native == NULL || native->display == NULL || native->window == 0)
+        return bvk_fail(BVK_RE_PRESENT,
+                        "attach needs an X11 display and window");
+    if (!g.desktopSurface || !g.swapchainSupported)
+        return bvk_fail(BVK_RE_PRESENT,
+                        "device lacks VK_KHR_surface/xlib/swapchain");
+    if (g.surface != VK_NULL_HANDLE &&
+        (g.nativeDisplay != native->display ||
+         g.nativeWindow != native->window))
+        bvk_detach_surface();
+    if (g.surface == VK_NULL_HANDLE) {
+        VkXlibSurfaceCreateInfoKHR surfaceInfo = {0};
+        surfaceInfo.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+        surfaceInfo.dpy = (Display *)native->display;
+        surfaceInfo.window = (Window)native->window;
+        if (!bvk_check(vkCreateXlibSurfaceKHR(g.instance, &surfaceInfo, NULL,
+                                              &g.surface),
+                       BVK_RE_PRESENT, "vkCreateXlibSurfaceKHR"))
+            return 0;
+        VkBool32 supported = VK_FALSE;
+        vkGetPhysicalDeviceSurfaceSupportKHR(g.physical, g.queueFamily,
+                                             g.surface, &supported);
+        if (supported != VK_TRUE) {
+            vkDestroySurfaceKHR(g.instance, g.surface, NULL);
+            g.surface = VK_NULL_HANDLE;
+            return bvk_fail(BVK_RE_PRESENT,
+                            "graphics queue family cannot present here");
+        }
+        if (!bvk_present_resources_create()) {
+            vkDestroySurfaceKHR(g.instance, g.surface, NULL);
+            g.surface = VK_NULL_HANDLE;
+            return 0;
+        }
+    }
+    g.nativeDisplay = native->display;
+    g.nativeWindow = native->window;
+    if (width <= 0)
+        width = g.width;
+    if (height <= 0)
+        height = g.height;
+    if (!bvk_swapchain_create(width, height))
+        return 0;
+    g.surfaceAttached = 1;
+    return 1;
+}
+
+void bvk_detach_surface(void)
+{
+    if (!g.ready || g.device == VK_NULL_HANDLE)
+        return;
+    vkDeviceWaitIdle(g.device);
+    bvk_swapchain_destroy();
+    bvk_present_resources_destroy();
+    if (g.surface != VK_NULL_HANDLE) {
+        vkDestroySurfaceKHR(g.instance, g.surface, NULL);
+        g.surface = VK_NULL_HANDLE;
+    }
+    g.surfaceAttached = 0;
+    g.nativeDisplay = NULL;
+    g.nativeWindow = 0;
+    g.presentFrame = 0;
+}
+
+static int bvk_present_swapchain(int framebufferId)
+{
+    if (g.swapchain == VK_NULL_HANDLE || framebufferId < 0 ||
+        framebufferId >= BVK_MAX_FRAMEBUFFERS ||
+        !g.framebuffers[framebufferId].used)
+        return 0;
+    BvkFramebuffer *fb = &g.framebuffers[framebufferId];
+    uint32_t slot = (uint32_t)(g.presentFrame % BVK_FRAMES_IN_FLIGHT);
+
+    if (!bvk_check(vkWaitForFences(g.device, 1, &g.presentFences[slot],
+                                   VK_TRUE, UINT64_MAX),
+                   BVK_RE_PRESENT, "vkWaitForFences(present)"))
+        return 0;
+
+    uint32_t imageIndex = 0;
+    VkResult acquired = vkAcquireNextImageKHR(g.device, g.swapchain, UINT64_MAX,
+                                              g.imageAvailable[slot],
+                                              VK_NULL_HANDLE, &imageIndex);
+    if (acquired == VK_ERROR_OUT_OF_DATE_KHR || acquired == VK_SUBOPTIMAL_KHR) {
+        /* Window resized (or the surface geometry changed): rebuild at the
+         * framebuffer size and retry once. caps.currentExtent wins inside. */
+        if (!bvk_swapchain_create(fb->width, fb->height))
+            return 0;
+        acquired = vkAcquireNextImageKHR(g.device, g.swapchain, UINT64_MAX,
+                                         g.imageAvailable[slot],
+                                         VK_NULL_HANDLE, &imageIndex);
+    }
+    if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
+        bvk_check(acquired, BVK_RE_PRESENT, "vkAcquireNextImageKHR");
+        return 0;
+    }
+
+    VkCommandBuffer command = g.presentCommands[slot];
+    vkResetCommandBuffer(command, 0);
+    VkCommandBufferBeginInfo begin = {0};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (!bvk_check(vkBeginCommandBuffer(command, &begin), BVK_RE_PRESENT,
+                   "vkBeginCommandBuffer(present)"))
+        return 0;
+
+    VkImageMemoryBarrier barrier = {0};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = g.swapchainImages[imageIndex];
+    barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    barrier.subresourceRange.levelCount = 1;
+    barrier.subresourceRange.layerCount = 1;
+    barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
+                         1, &barrier);
+
+    /* Blit (not copy) so a resized window scales and a BGRA/RGBA mismatch
+     * converts channels instead of swapping them. */
+    VkImageBlit blit = {0};
+    blit.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    blit.srcSubresource.layerCount = 1;
+    blit.srcOffsets[0].x = 0;
+    blit.srcOffsets[0].y = 0;
+    blit.srcOffsets[0].z = 0;
+    blit.srcOffsets[1].x = fb->width;
+    blit.srcOffsets[1].y = fb->height;
+    blit.srcOffsets[1].z = 1;
+    blit.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    blit.dstSubresource.layerCount = 1;
+    blit.dstOffsets[0].x = 0;
+    blit.dstOffsets[0].y = 0;
+    blit.dstOffsets[0].z = 0;
+    blit.dstOffsets[1].x = (int32_t)g.swapchainWidth;
+    blit.dstOffsets[1].y = (int32_t)g.swapchainHeight;
+    blit.dstOffsets[1].z = 1;
+    vkCmdBlitImage(command, fb->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   g.swapchainImages[imageIndex],
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                   VK_FILTER_NEAREST);
+
+    barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = 0;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0,
+                         NULL, 1, &barrier);
+    if (!bvk_check(vkEndCommandBuffer(command), BVK_RE_PRESENT,
+                   "vkEndCommandBuffer(present)"))
+        return 0;
+
+    /* The frame was submitted by bvk_end_frame and signalled g.submitted; the
+     * blit waits for that value so it never reads a half-rendered image. */
+    VkSemaphore waitSemaphores[2];
+    uint64_t waitValues[2];
+    VkPipelineStageFlags waitStages[2];
+    waitSemaphores[0] = g.timeline;
+    waitValues[0] = g.submitted;
+    waitStages[0] = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    waitSemaphores[1] = g.imageAvailable[slot];
+    waitValues[1] = 0;
+    waitStages[1] = VK_PIPELINE_STAGE_TRANSFER_BIT;
+
+    VkTimelineSemaphoreSubmitInfo timelineInfo = {0};
+    timelineInfo.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+    timelineInfo.waitSemaphoreValueCount = 2;
+    timelineInfo.pWaitSemaphoreValues = waitValues;
+    VkSubmitInfo submit = {0};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    submit.pNext = &timelineInfo;
+    submit.waitSemaphoreCount = 2;
+    submit.pWaitSemaphores = waitSemaphores;
+    submit.pWaitDstStageMask = waitStages;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &command;
+    submit.signalSemaphoreCount = 1;
+    submit.pSignalSemaphores = &g.renderFinished[slot];
+    vkResetFences(g.device, 1, &g.presentFences[slot]);
+    if (!bvk_check(vkQueueSubmit(g.queue, 1, &submit, g.presentFences[slot]),
+                   BVK_RE_PRESENT, "vkQueueSubmit(present)"))
+        return 0;
+
+    VkPresentInfoKHR present = {0};
+    present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+    present.waitSemaphoreCount = 1;
+    present.pWaitSemaphores = &g.renderFinished[slot];
+    present.swapchainCount = 1;
+    present.pSwapchains = &g.swapchain;
+    present.pImageIndices = &imageIndex;
+    VkResult presented = vkQueuePresentKHR(g.queue, &present);
+    g.presentFrame++;
+    if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR)
+        return bvk_swapchain_create(fb->width, fb->height);
+    if (presented != VK_SUCCESS) {
+        bvk_check(presented, BVK_RE_PRESENT, "vkQueuePresentKHR");
+        return 0;
+    }
+    return 1;
+}
+
+#endif /* VK_USE_PLATFORM_XLIB_KHR */
+
 /* ------------------------------------------------------------------------- */
 /* rhi_* entry points owned by this file. The command-stream translation     */
 /* (rhi_draw, rhi_ui_*) lives in stream.c (UX B); begin/bind/clear are thin   */
@@ -1519,16 +2097,32 @@ void rhi_clear(uint32_t rgb)
 
 int rhi_present(int id)
 {
-    /* Headless phase 1: finishing the frame into its offscreen image is the
-     * present; there is no swapchain to flip. */
-    if (g.frameActive)
-        return bvk_end_frame(id);
+    /* Without a native window the offscreen framebuffer is the output and the
+     * readback path stays available. With one, blit into the swapchain image
+     * and present it paced by the present mode. */
+    if (g.frameActive && !bvk_end_frame(id))
+        return 0;
+#ifdef VK_USE_PLATFORM_XLIB_KHR
+    if (g.swapchain != VK_NULL_HANDLE)
+        return bvk_present_swapchain(id);
+#endif
     return 1;
 }
 
 int rhi_set_presentation_hz(int hz)
 {
-    return hz == 30 || hz == 60;
+    if (hz != 30 && hz != 60)
+        return 0;
+    g.presentationHz = hz;
+#ifdef VK_USE_PLATFORM_XLIB_KHR
+    if (g.swapchain != VK_NULL_HANDLE) {
+        /* FIFO vs FIFO_RELAXED is fixed at swapchain creation. */
+        vkDeviceWaitIdle(g.device);
+        if (!bvk_swapchain_create(g.swapchainWidth, g.swapchainHeight))
+            return 0;
+    }
+#endif
+    return 1;
 }
 
 int rhi_set_texture_slot(int slot, int width, int height, const void *rgba)

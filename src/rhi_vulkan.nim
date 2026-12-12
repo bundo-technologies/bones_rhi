@@ -44,6 +44,16 @@ proc cRhiUiTextWidth(text: cstring, scale: cint): cint
   {.importc: "rhi_ui_text_width", cdecl.}
 proc cRhiUiTextHeight(scale: cint): cint
   {.importc: "rhi_ui_text_height", cdecl.}
+type
+  BvkNativeWindow* = object
+    ## Matches src/vk/device.h: X11 Display* and Window (xid).
+    display*: pointer
+    window*: uint
+
+proc cBvkAttachSurface(native: ptr BvkNativeWindow, width, height: cint): cint
+  {.importc: "bvk_attach_surface", cdecl.}
+proc cBvkDetachSurface() {.importc: "bvk_detach_surface", cdecl.}
+
 proc cRhiStats(stats: ptr RhiStats)
   {.importc: "rhi_stats", cdecl.}
 proc cRhiLastError(): cint
@@ -90,6 +100,18 @@ proc rhiSetTextureSlot*(slot, width, height: int, rgba: pointer): bool =
 
 proc rhiClearTextureSlot*(slot: int) =
   cRhiClearTextureSlot(cint(slot))
+
+proc rhiAttachSurface*(display: pointer, window: uint,
+                       width, height: int): bool =
+  ## Binds an X11 window and starts presenting through it. `window` is the X11
+  ## Window (xid); width/height <= 0 keep the resolution passed to rhiInit.
+  ## Without a call like this the backend keeps running headless.
+  var native = BvkNativeWindow(display: display, window: window)
+  cBvkAttachSurface(addr native, cint(width), cint(height)) != 0
+
+proc rhiDetachSurface*() =
+  ## Back to the headless offscreen path; the readback stays valid.
+  cBvkDetachSurface()
 
 proc rhiStats*(): RhiStats =
   cRhiStats(addr result)

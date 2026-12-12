@@ -14,8 +14,9 @@ in C (RSX first, Vulkan later, plus a headless backend for tests).
   integer coordinates, nearest sampling, no mipmaps. Every backend honours it.
 - **Ordered command stream**: fill, blend, textured quad, textured quad with
   alpha, UI-cutout quad, clip push/pop. Submission order is paint order.
-- **Compile-time backend**: `-d:bonesRhiNull` selects the headless backend;
-  otherwise the RSX backend is used. No runtime dispatch, no hidden allocation.
+- **Compile-time backend**: `-d:bonesRhiNull` selects the headless backend,
+  `-d:bonesRhiVulkan` the Vulkan 1.3 desktop backend; otherwise the RSX backend
+  is used. No runtime dispatch, no hidden allocation.
 - **Text is geometry**: the backend expands its baked font into quads, and
   the shared SpriteFont path (`src/text.nim`) lays out caller-supplied glyph
   metrics into textured quads. No strings reach a backend.
@@ -26,8 +27,10 @@ in C (RSX first, Vulkan later, plus a headless backend for tests).
 src/bones_rhi.nim   public types, constants and API
 src/rhi_null.nim    headless backend (included by -d:bonesRhiNull)
 src/rhi_rsx.nim     RSX bindings (included by default)
+src/rhi_vulkan.nim  Vulkan 1.3 bindings (included by -d:bonesRhiVulkan)
 src/text.nim        text layout for the shared SpriteFont path
 src/rsx/            C backend for the PS3 RSX (fork of ps3_rsx2d)
+src/vk/             C Vulkan backend: device/pipelines, stream, present
 bindings/rhi.h      public C ABI shared by the backends
 tests/              ABI and headless behaviour checks
 docs/RHI_CONTRACT.md  the normative contract
@@ -49,3 +52,19 @@ nim c -d:bonesRhiNull ...   # explicit headless selection
 
 The RSX backend is cross-compiled with the PSL1GHT toolchain as part of the
 game build.
+
+## Vulkan backend
+
+`src/vk/device.c` is the device/resources half (Vulkan 1.3 core, 15 RGBA8
+slots, one pipeline per command kind, an embedded-SPIR-V shader pair);
+`src/vk/stream.c` translates the command stream and `present.c` wraps the
+headless present. The backend is headless by default: a frame renders into the
+offscreen framebuffer and the host reads it back. To show it on screen the host
+attaches an X11 window with `bvk_attach_surface` (see `src/vk/device.h`, or
+`rhiAttachSurface` in `src/rhi_vulkan.nim`); `rhi_present` then blits the
+framebuffer into a FIFO swapchain, rebuilding it on resize.
+
+**Do not regenerate the shaders with `--target-env vulkan1.3`.** That emits
+SPIR-V 1.6, and this machine's RADV crashes inside `vkCreateGraphicsPipelines`
+on it. `make -C src/vk/shaders embed` uses `vulkan1.2` (SPIR-V 1.5), which every
+Vulkan 1.3 device accepts.
