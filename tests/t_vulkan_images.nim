@@ -16,6 +16,10 @@
 ## Runs as `nimble testvk`. When src/vk/device.c is not in the tree yet (the UI
 ## lane owns it) the Vulkan half is skipped with a message; the oracle and the
 ## stream translation are still checked.
+##
+## Readback convention: bvk_read_pixels returns RGBA8 bytes (device.h), while
+## the oracle stores 0xAARRGGBB words, so the comparison repacks the bytes
+## before diffing. That is a byte-order conversion, not a colour change.
 
 import std/[os, strutils]
 
@@ -69,24 +73,33 @@ proc bvkStreamSubmit(cmds: ptr RhiCmd, count: cint): cint
 proc bvkStreamCounts(submitted, drawn, dropped: ptr int32)
   {.importc: "bvk_stream_counts".}
 
-when not HasDevice:
-  ## The device backend is absent, so the stream's bvk_draw_batch calls land in
-  ## this recording sink instead of a Vulkan pipeline.
-  var captured: seq[Batch]
+var captured: seq[Batch]
 
+proc captureBatch(kind: uint32, slot: cint, scissor: ptr cint,
+                  verts: ptr BvkVertex, vertCount: cint): cint
+                  {.cdecl, exportc: "capture_batch".} =
+  ## Recording sink installed through bvk_stream_set_sink, so the vertex audit
+  ## works with or without a Vulkan device in the binary.
+  var b = Batch(kind: kind, slot: int(slot))
+  if scissor != nil:
+    b.hasClip = true
+    let clip = cast[ptr UncheckedArray[cint]](scissor)
+    for i in 0 ..< 4: b.clip[i] = clip[i]
+  let table = cast[ptr UncheckedArray[BvkVertex]](verts)
+  for i in 0 ..< int(vertCount):
+    b.verts.add table[i]
+  captured.add b
+  0
+
+when not HasDevice:
+  ## The device backend is absent: the stream still needs a bvk_draw_batch
+  ## symbol to link against.
   proc bvkDrawBatch(kind: uint32, slot: cint, scissor: ptr cint,
                     verts: ptr BvkVertex, vertCount: cint): cint
                     {.exportc: "bvk_draw_batch".} =
-    var b = Batch(kind: kind, slot: int(slot))
-    if scissor != nil:
-      b.hasClip = true
-      let clip = cast[ptr UncheckedArray[cint]](scissor)
-      for i in 0 ..< 4: b.clip[i] = clip[i]
-    let table = cast[ptr UncheckedArray[BvkVertex]](verts)
-    for i in 0 ..< int(vertCount):
-      b.verts.add table[i]
-    captured.add b
-    0
+    captureBatch(kind, slot, scissor, verts, vertCount)
+
+proc bvkStreamSetSink(sink: pointer) {.importc: "bvk_stream_set_sink".}
 
 # --- helpers ---------------------------------------------------------------
 
@@ -232,7 +245,8 @@ block oracleChecks:
 block streamChecks:
   var arena: array[8192 * 6, BvkVertex]
   doAssert bvkStreamInit(64, 64, addr arena[0], csize_t(sizeof(arena))) == 1
-  when not HasDevice: captured.setLen(0)
+  captured.setLen(0)
+  bvkStreamSetSink(cast[pointer](captureBatch))
   bvkStreamBeginFrame()
 
   var cmds = @[
@@ -259,28 +273,72 @@ block streamChecks:
   doAssert drawn + dropped == submitted
   doAssert dropped == 1
   doAssert batches == 5
-  when not HasDevice:
-    doAssert captured.len == 5
-    # 2 fills merged into one batch of 12 vertices.
-    doAssert captured[0].kind == RhiKindFillRect
-    doAssert captured[0].verts.len == 12
-    doAssert not captured[0].hasClip
-    doAssert (captured[0].verts[0].x, captured[0].verts[0].y) == (0'i32, 0'i32)
-    doAssert (captured[0].verts[1].x, captured[0].verts[1].y) == (4'i32, 0'i32)
-    doAssert (captured[0].verts[2].x, captured[0].verts[2].y) == (4'i32, 4'i32)
-    # Second fill keeps its own colour.
-    doAssert captured[0].verts[6].color == 0xFF445566'u32
-    # Clip batch: scissor clamped and forwarded.
-    doAssert captured[1].hasClip
-    doAssert captured[1].clip == [8'i32, 8, 16, 16]
-    # Textured: UVs pass through, tint alpha forced opaque.
-    doAssert captured[2].slot == 3
-    doAssert captured[2].verts[0].u == texelCentreUv(0, 0, 8, 8, 16, 16).u0
-    doAssert captured[2].verts[0].color == 0xFFA0B0C0'u32
-    # Two blend batches, split by alpha.
-    doAssert captured[3].verts[0].color == 0x80000000'u32
-    doAssert captured[4].verts[0].color == 0x40000000'u32
+  doAssert captured.len == 5
+  # 2 fills merged into one batch of 12 vertices.
+  doAssert captured[0].kind == RhiKindFillRect
+  doAssert captured[0].verts.len == 12
+  doAssert not captured[0].hasClip
+  doAssert (captured[0].verts[0].x, captured[0].verts[0].y) == (0'i32, 0'i32)
+  doAssert (captured[0].verts[1].x, captured[0].verts[1].y) == (4'i32, 0'i32)
+  doAssert (captured[0].verts[2].x, captured[0].verts[2].y) == (4'i32, 4'i32)
+  # Second fill keeps its own colour.
+  doAssert captured[0].verts[6].color == 0xFF445566'u32
+  # Clip batch: scissor clamped and forwarded.
+  doAssert captured[1].hasClip
+  doAssert captured[1].clip == [8'i32, 8, 16, 16]
+  # Textured: UVs pass through, tint alpha forced opaque.
+  doAssert captured[2].slot == 3
+  doAssert captured[2].verts[0].u == texelCentreUv(0, 0, 8, 8, 16, 16).u0
+  doAssert captured[2].verts[0].color == 0xFFA0B0C0'u32
+  # Two blend batches, split by alpha.
+  doAssert captured[3].verts[0].color == 0x80000000'u32
+  doAssert captured[4].verts[0].color == 0x40000000'u32
+  bvkStreamSetSink(nil)
   echo "t_vulkan_images: stream translation OK"
+
+# --- 2b. sky-fill vertex audit --------------------------------------------
+
+block skyVertexAudit:
+  ## The sky scene is 8 fills of 64x8 whose 0xAARRGGBB colours carry alpha 0.
+  ## The stream must forward exact integer positions, zero UVs and force the
+  ## alpha to 255 (fill ignores command alpha, contract §2).
+  var arena: array[8192 * 6, BvkVertex]
+  doAssert bvkStreamInit(64, 64, addr arena[0], csize_t(sizeof(arena))) == 1
+  captured.setLen(0)
+  bvkStreamSetSink(cast[pointer](captureBatch))
+  bvkStreamBeginFrame()
+  let sky = buildScenes()[0]
+  discard bvkStreamSubmit(addr sky.cmds[0], cint(sky.cmds.len))
+  bvkStreamSetSink(nil)
+  # One batch: the 8 fills share kind, slot, clip and effective alpha.
+  doAssert captured.len == 1
+  doAssert captured[0].kind == RhiKindFillRect
+  doAssert captured[0].verts.len == 48
+  for band in 0 ..< 8:
+    let base = band * 6
+    let y0 = int32(band * 8)
+    let y1 = y0 + 8
+    let expected = 0xFF000000'u32 or (sky.cmds[band].color and 0x00FFFFFF'u32)
+    doAssert (captured[0].verts[base].x, captured[0].verts[base].y) ==
+      (0'i32, y0)
+    doAssert (captured[0].verts[base + 1].x, captured[0].verts[base + 1].y) ==
+      (64'i32, y0)
+    doAssert (captured[0].verts[base + 2].x, captured[0].verts[base + 2].y) ==
+      (64'i32, y1)
+    doAssert (captured[0].verts[base + 3].x, captured[0].verts[base + 3].y) ==
+      (0'i32, y0)
+    doAssert (captured[0].verts[base + 4].x, captured[0].verts[base + 4].y) ==
+      (64'i32, y1)
+    doAssert (captured[0].verts[base + 5].x, captured[0].verts[base + 5].y) ==
+      (0'i32, y1)
+    for i in 0 ..< 6:
+      doAssert captured[0].verts[base + i].color == expected
+      doAssert (captured[0].verts[base + i].color shr 24) == 0xFF'u32
+      doAssert captured[0].verts[base + i].u == 0
+      doAssert captured[0].verts[base + i].v == 0
+  # Band 0 is the value the Vulkan comparison reported at pixel (0,0).
+  doAssert captured[0].verts[0].color == 0xFF508CDC'u32
+  echo "t_vulkan_images: sky fill vertices exact, alpha 255"
 
 # --- 3. scenes against the oracle -----------------------------------------
 
@@ -338,6 +396,7 @@ when HasDevice:
                            csize_t(ArenaSize div 2)) == 1
     var worst = 0
     var worstScene = ""
+    var diverged: seq[string]
     let scenes = buildScenes()
     for scene in scenes:
       let expected = rasterize(scene.cmds, scene.textures, scene.width,
@@ -357,14 +416,24 @@ when HasDevice:
       doAssert bvkPresentHeadless(0, addr actual.pixels[0],
                                   addr outW, addr outH) == 1
       doAssert int(outW) == scene.width and int(outH) == scene.height
-      doAssert geometryMatches(expected, actual, scene.clear),
-        scene.name & ": geometry diverged"
+      # RGBA8 bytes from the device -> 0xAARRGGBB words for the oracle.
+      for i in 0 ..< actual.pixels.len:
+        let q = actual.pixels[i]
+        actual.pixels[i] = (q and 0xFF00FF00'u32) or
+          ((q and 0xFF'u32) shl 16) or ((q shr 16) and 0xFF'u32)
+      let geo = geometryMatches(expected, actual, scene.clear)
       let diff = maxChannelDiff(expected, actual)
-      doAssert diff <= 1, scene.name & ": colour diff " & $diff
+      echo scene.name, ": geometry ", (if geo: "match" else: "DIFF"),
+           ", max channel diff ", diff
+      if not geo or diff > 1:
+        diverged.add scene.name
       if diff > worst:
         worst = diff
         worstScene = scene.name
     bvkShutdown()
+    doAssert diverged.len == 0,
+      "scenes diverged from the oracle: " & diverged.join(", ") &
+      " (max channel diff " & $worst & " at " & worstScene & ")"
     echo "t_vulkan_images: " & $scenes.len & " scenes match, max channel diff " &
       $worst & (if worstScene.len > 0: " (" & worstScene & ")" else: "")
 else:

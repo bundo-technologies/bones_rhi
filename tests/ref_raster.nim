@@ -134,7 +134,6 @@ proc rasterize*(cmds: openArray[RhiCmd], textures: openArray[Texture],
     of RhiKindTexturedQuadUi, RhiKindTexturedQuadAlpha:
       if slot < 0 or slot >= textures.len: continue
       let tex = textures[slot]
-      let alpha = channel(c.color, 24)
       forPixels(c):
         let t = (float64(px - c.x) + 0.5) / float64(c.w)
         let s = (float64(py - c.y) + 0.5) / float64(c.h)
@@ -142,8 +141,12 @@ proc rasterize*(cmds: openArray[RhiCmd], textures: openArray[Texture],
         let v = int32(float64(c.v0) + float64(c.v1 - c.v0) * s)
         let texel = tex.sampleNearest(u, v)
         if channel(texel, 24) < 128: continue # cutout
-        result[px, py] = blendConstant(result[px, py],
-                                      mulRgb(texel, c.color), alpha)
+        # RSX texui.fcg: oColor = texel * color (RGBA), then src-alpha blend.
+        let src = pack(channel(texel, 24) * channel(c.color, 24) div 255,
+                       channel(texel, 16) * channel(c.color, 16) div 255,
+                       channel(texel, 8) * channel(c.color, 8) div 255,
+                       channel(texel, 0) * channel(c.color, 0) div 255)
+        result[px, py] = blendSrcOver(result[px, py], src)
     of RhiKindSetClip:
       var x = int(c.x)
       var y = int(c.y)

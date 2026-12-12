@@ -66,6 +66,12 @@ typedef struct {
 static BvkStream g_stream;
 static int g_streamReady;
 
+/* Test hook: the host suite captures translated vertices without a GPU.
+ * NULL restores the real bvk_draw_batch; the game never calls this. */
+typedef int (*BvkBatchSink)(uint32_t kind, int slot, const int scissor[4],
+                            const BvkVertex *verts, int vertCount);
+static BvkBatchSink g_batchSink;
+
 static int clip_is_full(const BvkStream *s) {
     return s->clipX == 0 && s->clipY == 0 &&
            s->clipW == s->width && s->clipH == s->height;
@@ -74,9 +80,9 @@ static int clip_is_full(const BvkStream *s) {
 static void flush_batch(void) {
     if (g_stream.batchLen <= 0)
         return;
-    bvk_draw_batch(g_stream.batchKind, g_stream.batchSlot,
-                   g_stream.batchHasClip ? g_stream.batchClip : NULL,
-                   g_stream.verts + g_stream.batchStart, g_stream.batchLen);
+    g_batchSink(g_stream.batchKind, g_stream.batchSlot,
+                g_stream.batchHasClip ? g_stream.batchClip : NULL,
+                g_stream.verts + g_stream.batchStart, g_stream.batchLen);
     g_stream.batches++;
     g_stream.batchLen = 0;
 }
@@ -168,6 +174,7 @@ int bvk_stream_init(int width, int height, void *arena, size_t arena_size) {
     if (width <= 0 || height <= 0 || arena == NULL)
         return 0;
     memset(&g_stream, 0, sizeof(g_stream));
+    g_batchSink = bvk_draw_batch;
 
     base = (uintptr_t)arena;
     base = (base + 15u) & ~(uintptr_t)15u;
@@ -265,6 +272,10 @@ int bvk_stream_submit(const RhiCmd *cmds, int count) {
     }
     flush_batch();
     return g_stream.batches;
+}
+
+void bvk_stream_set_sink(void *sink) {
+    g_batchSink = sink ? (BvkBatchSink)sink : bvk_draw_batch;
 }
 
 void bvk_stream_counts(int32_t *submitted, int32_t *drawn, int32_t *dropped) {
