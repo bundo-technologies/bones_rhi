@@ -56,4 +56,58 @@ doAssert count == 2
 doAssert textCmds[0].kind == RhiKindBlendRect
 doAssert textCmds[0].w == 8 and textCmds[0].h == 14
 
+# SpriteFont layout: one quad per glyph, pen + offsets, newline, bounds.
+let font = RhiFont(
+  atlasSlot: 11, atlasWidth: 64, atlasHeight: 64, lineHeight: 12, ascent: 10,
+  glyphs: @[
+    RhiGlyph(codepoint: 65, x: 0, y: 0, w: 8, h: 10,
+             xOffset: 1, yOffset: 2, xAdvance: 9),
+    RhiGlyph(codepoint: 66, x: 8, y: 0, w: 8, h: 10,
+             xOffset: 0, yOffset: 2, xAdvance: 8)])
+
+doAssert font.rhiGlyphIndex(65) == 0
+doAssert font.rhiGlyphIndex(66) == 1
+doAssert font.rhiGlyphIndex(67) == -1
+
+var fontCmds: array[8, RhiCmd]
+let fontCount = rhiTextFont(addr fontCmds[0], 0, fontCmds.len, font,
+                           100, 200, "AB", 1, 0xFFFFFFFF'u32)
+doAssert fontCount == 2
+doAssert rhiKind(fontCmds[0].kind) == RhiKindTexturedQuadAlpha
+doAssert rhiCmdSlot(fontCmds[0].kind) == 11
+# A: pen 0 + xOffset 1, yOffset 2. B: pen advanced by A.xAdvance 9.
+doAssert (fontCmds[0].x, fontCmds[0].y) == (101'i32, 202'i32)
+doAssert (fontCmds[0].w, fontCmds[0].h) == (8'i32, 10'i32)
+doAssert (fontCmds[1].x, fontCmds[1].y) == (109'i32, 202'i32)
+# Texel-centre UVs of the A cell in a 64x64 atlas.
+doAssert fontCmds[0].u0 == int32((1 * 65536) div 128)
+doAssert fontCmds[0].u1 == int32((15 * 65536) div 128)
+doAssert fontCmds[0].v0 == int32((1 * 65536) div 128)
+doAssert fontCmds[0].v1 == int32((19 * 65536) div 128)
+
+# Missing glyphs are skipped without advancing; newline drops a line.
+let lineCount = rhiTextFont(addr fontCmds[0], 0, fontCmds.len, font,
+                            0, 0, "A\nB", 1, 0xFFFFFFFF'u32)
+doAssert lineCount == 2
+doAssert fontCmds[0].y == 2
+doAssert fontCmds[1].y == 2 + 12
+doAssert fontCmds[1].x == 0
+let skipped = rhiTextFont(addr fontCmds[0], 0, fontCmds.len, font,
+                          0, 0, "AZB", 1, 0xFFFFFFFF'u32)
+doAssert skipped == 2
+doAssert fontCmds[1].x == 9
+
+# Scale multiplies offsets, sizes and advance.
+discard rhiTextFont(addr fontCmds[0], 0, fontCmds.len, font,
+                    0, 0, "AB", 2, 0xFFFFFFFF'u32)
+doAssert (fontCmds[0].x, fontCmds[0].y) == (2'i32, 4'i32)
+doAssert (fontCmds[0].w, fontCmds[0].h) == (16'i32, 20'i32)
+doAssert fontCmds[1].x == 18
+
+# The command budget bounds the output.
+doAssert rhiTextFont(addr fontCmds[0], 0, 1, font, 0, 0, "AB", 1,
+                     0xFFFFFFFF'u32) == 1
+doAssert rhiTextFont(addr fontCmds[0], 0, fontCmds.len,
+                     RhiFont(), 0, 0, "AB", 1, 0xFFFFFFFF'u32) == 0
+
 echo "bones_rhi: foundation checks OK"

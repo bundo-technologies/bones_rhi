@@ -16,8 +16,9 @@ in C (RSX first, Vulkan later, plus a headless backend for tests).
   alpha, UI-cutout quad, clip push/pop. Submission order is paint order.
 - **Compile-time backend**: `-d:bonesRhiNull` selects the headless backend;
   otherwise the RSX backend is used. No runtime dispatch, no hidden allocation.
-- **Text is geometry**: the backend expands text into quads (baked font on
-  PS3 today, extracted SpriteFont atlas later).
+- **Text is geometry**: the backend expands its baked font into quads, and
+  the shared SpriteFont path (`src/text.nim`) lays out caller-supplied glyph
+  metrics into textured quads. No strings reach a backend.
 
 ## Layout
 

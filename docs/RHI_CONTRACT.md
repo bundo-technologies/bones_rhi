@@ -56,13 +56,20 @@ contiguous runs with identical kind, slot, clip and alpha.
 
 ## 4. Text
 
-Text is expanded into solid quads by the backend; the command stream carries
-only geometry.
+Text is geometry; the command stream never carries strings. Two paths share it:
 
-- PS3 today: baked 1-bit font, 15x14 cell, integer scale, per-glyph advance.
-- Planned: extracted SpriteFont atlas and metrics, shared across backends.
+- Backend text: `uiText` expands the baked 1-bit font into solid quads (15x14
+  cell, integer scale, per-glyph advance). `uiTextWidth` / `uiTextHeight` must
+  match what `uiText` emits.
+- SpriteFont layout: `rhiTextFont` (src/text.nim) lays out an `RhiFont` the
+  caller supplies: atlas slot and size, line height, ascent, and per glyph a
+  source rect, pen offsets, kerning (reserved) and xAdvance. It emits one
+  `rhiTexturedQuadAlpha` per glyph with texel-centre UVs, advances the pen by
+  xAdvance, and starts a new line at the same column on '\n'. Glyphs missing
+  from the font are skipped without advancing; pair kerning is not applied yet.
 
-`uiTextWidth` / `uiTextHeight` must match what `uiText` emits.
+bones_rhi stays free of IO and JSON: parsing SpriteFont data into `RhiFont`
+is the caller's job.
 
 ## 5. Frame protocol
 
