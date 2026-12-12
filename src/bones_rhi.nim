@@ -1,9 +1,10 @@
 ## bones_rhi — deterministic 2D render hardware interface.
 ##
 ## The public API is defined here in Nim; the backend is chosen at compile
-## time (`-d:bonesRhiNull` for the headless test backend, otherwise the RSX
-## backend). Backends are `include`d, so every call is a direct static call
-## with no runtime dispatch and no allocation.
+## time: `-d:bonesRhiNull` for the headless test backend, `-d:bonesRhiVulkan`
+## for the Vulkan 1.3 desktop backend, otherwise the RSX backend. Backends are
+## `include`d, so every call is a direct static call with no runtime dispatch
+## and no allocation.
 ##
 ## See docs/RHI_CONTRACT.md for the normative behaviour.
 
@@ -64,5 +65,7 @@ proc rhiCmdSlot*(kind: uint32): int =
 
 when defined(bonesRhiNull):
   include rhi_null
+elif defined(bonesRhiVulkan):
+  include rhi_vulkan
 else:
   include rhi_rsx
