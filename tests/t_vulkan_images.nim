@@ -10,8 +10,9 @@
 ## the oracle's integer divide.
 ##
 ## Coverage: a fill-only sky gradient, four textured atlas quads (one tinted),
-## a constant-alpha quad, a cutout quad, a scissor clipping a quad, and
-## SpriteFont text through rhiTextFont with a synthetic font.
+## a constant-alpha quad, a cutout quad, a scissor clipping a quad, SpriteFont
+## text through rhiTextFont with a synthetic font, and the shared src/ui.c
+## generators (fill + blend + baked-font text) driven through rhi_draw.
 ##
 ## Runs as `nimble testvk`. When src/vk/device.c is not in the tree yet (the UI
 ## lane owns it) the Vulkan half is skipped with a message; the oracle and the
@@ -28,6 +29,7 @@ import text
 import ref_raster
 
 {.compile: "../src/vk/stream.c".}
+{.compile: "../src/ui.c".}
 
 const
   RepoRoot = parentDir(parentDir(currentSourcePath()))
@@ -72,6 +74,21 @@ proc bvkStreamSubmit(cmds: ptr RhiCmd, count: cint): cint
   {.importc: "bvk_stream_submit".}
 proc bvkStreamCounts(submitted, drawn, dropped: ptr int32)
   {.importc: "bvk_stream_counts".}
+
+proc rhiDraw(cmds: ptr RhiCmd, count: cint): cint {.importc: "rhi_draw".}
+proc rhiUiFill(cmds: ptr RhiCmd, index, maxCommands: cint,
+               x, y, w, h: cint, rgb: uint32): cint
+  {.importc: "rhi_ui_fill".}
+proc rhiUiBlend(cmds: ptr RhiCmd, index, maxCommands: cint,
+                x, y, w, h: cint, argb: uint32): cint
+  {.importc: "rhi_ui_blend".}
+proc rhiUiText(cmds: ptr RhiCmd, index, maxCommands: cint,
+               x, y: cint, s: cstring, scale: cint, argb: uint32): cint
+  {.importc: "rhi_ui_text".}
+proc rhiUiTextWidth(s: cstring, scale: cint): cint
+  {.importc: "rhi_ui_text_width".}
+proc rhiUiTextHeight(scale: cint): cint
+  {.importc: "rhi_ui_text_height".}
 
 var captured: seq[Batch]
 
@@ -146,6 +163,40 @@ proc syntheticFont(): RhiFont =
             RhiGlyph(codepoint: 66, x: 8, y: 0, w: 6, h: 8,
                      xOffset: 0, yOffset: 0, xAdvance: 6)])
 
+# Thin typed wrappers over src/ui.c so the scenes read like the C API callers.
+
+proc uiFill(cmds: var seq[RhiCmd], n, x, y, w, h: int, rgb: uint32): int =
+  int(rhiUiFill(addr cmds[0], cint(n), cint(cmds.len),
+                cint(x), cint(y), cint(w), cint(h), rgb))
+
+proc uiBlend(cmds: var seq[RhiCmd], n, x, y, w, h: int, argb: uint32): int =
+  int(rhiUiBlend(addr cmds[0], cint(n), cint(cmds.len),
+                 cint(x), cint(y), cint(w), cint(h), argb))
+
+proc uiText(cmds: var seq[RhiCmd], n, x, y: int, s: string,
+            scale: int, argb: uint32): int =
+  int(rhiUiText(addr cmds[0], cint(n), cint(cmds.len),
+                cint(x), cint(y), s.cstring, cint(scale), argb))
+
+proc uiTextWidth(s: string, scale: int): int =
+  int(rhiUiTextWidth(s.cstring, cint(scale)))
+
+proc uiTextHeight(scale: int): int =
+  int(rhiUiTextHeight(cint(scale)))
+
+proc buildUiScene(): Scene =
+  ## The shared src/ui.c generators through the public draw call: one fill,
+  ## one half-transparent blend rect and baked-font text. The baked font is
+  ## expanded into blend quads, so this scene needs no texture slot.
+  var cmds = newSeq[RhiCmd](256)
+  var n = 0
+  n = uiFill(cmds, n, 0, 0, 64, 64, 0x00102030'u32)
+  n = uiBlend(cmds, n, 4, 4, 24, 12, 0x80FF8000'u32)
+  n = uiText(cmds, n, 8, 24, "Ag", 2, 0xFFFFFFFF'u32)
+  doAssert n > 0 and n <= cmds.len
+  Scene(name: "ui primitives", width: 64, height: 64,
+        clear: 0xFF000000'u32, textures: @[], cmds: cmds[0 ..< n])
+
 proc buildScenes(): seq[Scene] =
   let atlas = syntheticAtlas()
 
@@ -202,6 +253,8 @@ proc buildScenes(): seq[Scene] =
   result.add Scene(name: "spritefont text", width: 64, height: 64,
                    clear: 0xFF000000'u32, textures: @[atlas],
                    cmds: @(textCmds[0 ..< textCount]))
+
+  result.add buildUiScene()
 
 # --- 1. the oracle itself --------------------------------------------------
 
@@ -340,11 +393,106 @@ block skyVertexAudit:
   doAssert captured[0].verts[0].color == 0xFF508CDC'u32
   echo "t_vulkan_images: sky fill vertices exact, alpha 255"
 
+# --- 2c. shared UI generators (src/ui.c) ----------------------------------
+
+block uiGenerators:
+  var cmds = newSeq[RhiCmd](512)
+  var n = 0
+  n = uiFill(cmds, n, 1, 2, 3, 4, 0x00ABCDEF'u32)
+  doAssert n == 1 and cmds[0].kind == RhiKindFillRect
+  doAssert (cmds[0].x, cmds[0].y, cmds[0].w, cmds[0].h) ==
+    (1'i32, 2'i32, 3'i32, 4'i32)
+  doAssert cmds[0].color == 0x00ABCDEF'u32
+  doAssert uiFill(cmds, n, 0, 0, 0, 4, 0) == n      # zero width rejected
+  doAssert uiFill(cmds, n, 0, 0, 4, 0, 0) == n      # zero height rejected
+  n = uiBlend(cmds, n, 5, 6, 7, 8, 0x80336699'u32)
+  doAssert n == 2 and cmds[1].kind == RhiKindBlendRect
+  doAssert cmds[1].color == 0x80336699'u32
+
+  # Text is geometry: blend quads only, bounded by the reported box.
+  let scale = 2
+  let width = uiTextWidth("Ag", scale)
+  let height = uiTextHeight(scale)
+  doAssert width > 0 and height > 0
+  doAssert uiTextHeight(scale) == scale * uiTextHeight(1)
+  doAssert uiTextWidth("", scale) == 0
+  doAssert uiTextHeight(0) == uiTextHeight(1)       # scale clamps to 1
+
+  let first = uiText(cmds, n, 10, 20, "Ag", scale, 0xFFFFFFFF'u32)
+  doAssert first > n
+  let textCount = first - n
+  for i in n ..< first:
+    doAssert cmds[i].kind == RhiKindBlendRect
+    doAssert cmds[i].x >= 10 and cmds[i].y >= 20
+    doAssert cmds[i].y + cmds[i].h <= 20 + height
+    doAssert cmds[i].color == 0xFFFFFFFF'u32
+  # The same string one reported width to the right is the same quads shifted,
+  # so uiTextWidth really is the pen advance the emitter used.
+  let second = uiText(cmds, first, 10 + width, 20, "Ag", scale,
+                      0xFFFFFFFF'u32)
+  doAssert second - first == textCount
+  for k in 0 ..< textCount:
+    doAssert cmds[first + k].x == cmds[n + k].x + width
+    doAssert cmds[first + k].y == cmds[n + k].y
+    doAssert cmds[first + k].w == cmds[n + k].w
+    doAssert cmds[first + k].h == cmds[n + k].h
+  echo "t_vulkan_images: ui generators OK"
+
+# --- 2d. rhi_draw contract -------------------------------------------------
+
+block drawContract:
+  const MaxCommands = 8192   ## mirrors RHI_MAX_COMMANDS in bindings/rhi.h
+  var arena: array[8192 * 6, BvkVertex]
+  doAssert bvkStreamInit(64, 64, addr arena[0], csize_t(sizeof(arena))) == 1
+  captured.setLen(0)
+  bvkStreamSetSink(cast[pointer](captureBatch))
+  bvkStreamBeginFrame()
+
+  # The clip applies to the batches that follow it; reset restores the full
+  # screen. Batches split on the clip change.
+  var cmds = @[
+    solidQuad(RhiKindFillRect, 0, 0, 8, 8, 0x00112233'u32),
+    solidQuad(RhiKindSetClip, 4, 4, 8, 8, 0),
+    solidQuad(RhiKindFillRect, 4, 4, 8, 8, 0x00445566'u32),
+    solidQuad(RhiKindResetClip, 0, 0, 0, 0, 0),
+    solidQuad(RhiKindFillRect, 8, 8, 4, 4, 0x00667788'u32)]
+  doAssert rhiDraw(addr cmds[0], cint(cmds.len)) == cmds.len
+  doAssert captured.len == 3
+  doAssert not captured[0].hasClip
+  doAssert captured[1].hasClip
+  doAssert captured[1].clip == [4'i32, 4, 8, 8]
+  doAssert not captured[2].hasClip
+
+  # The scissor is clamped to the output resolution.
+  bvkStreamBeginFrame()
+  captured.setLen(0)
+  var clamped = @[
+    solidQuad(RhiKindSetClip, 60, 60, 20, 20, 0),
+    solidQuad(RhiKindFillRect, 0, 0, 64, 64, 0x00FFFFFF'u32)]
+  doAssert rhiDraw(addr clamped[0], cint(clamped.len)) == clamped.len
+  doAssert captured.len == 1 and captured[0].hasClip
+  doAssert captured[0].clip == [60'i32, 60, 4, 4]
+
+  # Excess commands are dropped, counted and never wrapped.
+  bvkStreamBeginFrame()
+  captured.setLen(0)
+  var many = newSeq[RhiCmd](MaxCommands + 7)
+  for i in 0 ..< many.len:
+    many[i] = solidQuad(RhiKindFillRect, 0, 0, 1, 1, 0x00FFFFFF'u32)
+  doAssert rhiDraw(addr many[0], cint(many.len)) == MaxCommands
+  var submitted, drawn, dropped: int32
+  bvkStreamCounts(addr submitted, addr drawn, addr dropped)
+  doAssert submitted == many.len
+  doAssert dropped == 7
+  doAssert drawn == MaxCommands
+  bvkStreamSetSink(nil)
+  echo "t_vulkan_images: rhi_draw contract OK"
+
 # --- 3. scenes against the oracle -----------------------------------------
 
 block sceneChecks:
   let scenes = buildScenes()
-  doAssert scenes.len == 6
+  doAssert scenes.len == 7
   for scene in scenes:
     let image = rasterize(scene.cmds, scene.textures, scene.width,
                           scene.height, scene.clear)
@@ -410,7 +558,8 @@ when HasDevice:
       doAssert rhiAddFramebuffer(0, cint(scene.width), cint(scene.height)) == 1
       doAssert bvkBeginFrame(scene.clear and 0x00FFFFFF'u32) == 1
       bvkStreamBeginFrame()
-      discard bvkStreamSubmit(addr scene.cmds[0], cint(scene.cmds.len))
+      doAssert rhiDraw(addr scene.cmds[0], cint(scene.cmds.len)) ==
+        scene.cmds.len
       var actual = initFramebuffer(scene.width, scene.height)
       var outW, outH: cint
       doAssert bvkPresentHeadless(0, addr actual.pixels[0],

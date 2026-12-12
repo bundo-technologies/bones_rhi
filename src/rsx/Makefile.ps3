@@ -17,10 +17,11 @@ CFLAGS := -mcpu=cell -mhard-float -fmodulo-sched -ffunction-sections \
           -fdata-sections -O2 -g -Wall -Wextra -Werror \
           -I$(PS3DEV)/ppu/include -I$(HERE) -I$(HERE)/../../bindings
 OBJS   := $(OBJ)/core.o $(OBJ)/ui.o
+SHARED := $(HERE)/../ui.c $(HERE)/../font_data.h
 
 all: $(OBJS)
 
-$(OBJ)/%.o: $(HERE)/%.c $(HERE)/rhi_rsx.h $(HERE)/../../bindings/rhi.h | $(OBJ)
+$(OBJ)/%.o: $(HERE)/%.c $(SHARED) $(HERE)/rhi_rsx.h $(HERE)/../../bindings/rhi.h | $(OBJ)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OBJ):

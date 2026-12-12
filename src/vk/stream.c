@@ -16,6 +16,16 @@
  * covers the whole screen). Quads entirely outside the clip, empty quads and
  * quads that do not fit in the ring are dropped and counted.
  *
+ * rhi_draw() is the public entry point. Like the RSX backend it treats the
+ * clip as per draw call (the clip starts full every call), truncates a stream
+ * longer than RHI_MAX_COMMANDS instead of wrapping it, and returns the number
+ * of commands accepted. bvk_stream_submit() is the same translation without
+ * the per-call clip reset, which the host tests use to audit batching.
+ *
+ * The UI command generators (rhi_ui_fill/blend/text) live in src/ui.c, shared
+ * with the RSX build; text is expanded into blend quads, so this backend needs
+ * no font atlas.
+ *
  * Statistics follow RhiStats: submitted counts every command, drawn counts the
  * commands that produced output (a quad whose batch was emitted, or a clip
  * state change), dropped counts discarded commands, so drawn + dropped ==
@@ -220,9 +230,12 @@ int bvk_stream_submit(const RhiCmd *cmds, int count) {
     for (i = 0; i < count; i++) {
         const RhiCmd *c = &cmds[i];
         uint32_t kind = c->kind & RHI_CMD_KIND_MASK;
-        int slot = (int)((c->kind >> RHI_CMD_TEXTURE_SLOT_SHIFT) &
-                         (RHI_CMD_TEXTURE_SLOT_MASK >>
-                          RHI_CMD_TEXTURE_SLOT_SHIFT)) - 1;
+        uint32_t slot_code = (c->kind & RHI_CMD_TEXTURE_SLOT_MASK) >>
+                             RHI_CMD_TEXTURE_SLOT_SHIFT;
+        /* Same default as the RSX backend: an unencoded slot means the scene
+         * atlas (0), except for the UI kind, whose separate atlas is slot 1. */
+        int slot = slot_code ? (int)slot_code - 1 :
+                   (kind == RHI_CMD_TEXTURED_QUAD_UI ? 1 : 0);
 
         g_stream.submitted++;
         switch (kind) {
@@ -272,6 +285,31 @@ int bvk_stream_submit(const RhiCmd *cmds, int count) {
     }
     flush_batch();
     return g_stream.batches;
+}
+
+int rhi_draw(const RhiCmd *cmds, int count) {
+    int accepted;
+
+    if (!g_streamReady || cmds == NULL || count <= 0)
+        return 0;
+
+    /* The clip is per draw call, exactly like the RSX backend: a scissor left
+     * by one call never leaks into the next one. */
+    g_stream.clipX = 0;
+    g_stream.clipY = 0;
+    g_stream.clipW = g_stream.width;
+    g_stream.clipH = g_stream.height;
+
+    /* Per docs/RHI_CONTRACT.md section 5, excess commands are dropped and
+     * counted, never wrapped; the return value is what was accepted. */
+    if (count > RHI_MAX_COMMANDS) {
+        g_stream.submitted += count - RHI_MAX_COMMANDS;
+        g_stream.dropped += count - RHI_MAX_COMMANDS;
+        count = RHI_MAX_COMMANDS;
+    }
+    accepted = count;
+    bvk_stream_submit(cmds, count);
+    return accepted;
 }
 
 void bvk_stream_set_sink(void *sink) {

@@ -8,13 +8,17 @@ as the bones_rhi RSX backend. Owner: UX A.
 ```
 src/rsx/
   core.c        init, frame, draw, present, textures, stats
-  ui.c          text and solid UI helpers (baked font)
+  ui.c          thin include of the shared ../ui.c (text and solid UI helpers)
   rhi_rsx.h     internal header (display buffers, ABI guards)
-  font.h        baked 15x14 bitmap font
+  font.h        compatibility aliases for ../font_data.h (baked bitmap font)
   tex_*.h       shader blobs
   shaders/      the .fcg shader sources
   Makefile.ps3  standalone PPU build check (`make -f src/rsx/Makefile.ps3`)
 ```
+
+The UI command generators and the baked font are backend-neutral and live in
+`src/ui.c` and `src/font_data.h`, shared with the Vulkan backend; `src/rsx/ui.c`
+stays as the translation unit the PS3 build compiles.
 
 The public C ABI lives in `bindings/rhi.h`; this backend implements it.
 
