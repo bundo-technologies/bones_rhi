@@ -40,5 +40,12 @@ nimble test                 # headless backend (host)
 nim c -d:bonesRhiNull ...   # explicit headless selection
 ```
 
+## Documents
+
+- `docs/RHI_CONTRACT.md` — normative behaviour, binding on every backend.
+- `docs/3D_PLAN.md` — the planned 3D core: RSX as the floor, resource handles,
+  new opcodes, the material library, phases and non-goals. Planned only; the
+  shipped 2D contract is unaffected.
+
 The RSX backend is cross-compiled with the PSL1GHT toolchain as part of the
 game build.
