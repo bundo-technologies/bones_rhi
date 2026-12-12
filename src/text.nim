@@ -90,3 +90,22 @@ proc rhiTextFont*(cmds: ptr RhiCmd, index, maxCommands: int,
       color: tint)
     inc result
     penX += int32(glyph.xAdvance * scale)
+
+proc rhiTextWidth*(font: RhiFont, text: string, scale: int): int =
+  ## Width of the longest line after layout, matching rhiTextFont's pen.
+  ## Overhang from xOffset + glyph width is not counted (SpriteFont.MeasureString
+  ## advances by xAdvance only).
+  if scale <= 0 or font.glyphs.len == 0:
+    return 0
+  var penX = 0
+  var longest = 0
+  for rune in text.runes:
+    if rune == Rune(10):          # '\n'
+      longest = max(longest, penX)
+      penX = 0
+      continue
+    let glyphIndex = font.rhiGlyphIndex(int32(rune))
+    if glyphIndex < 0:
+      continue
+    penX += int(font.glyphs[glyphIndex].xAdvance) * scale
+  max(longest, penX)

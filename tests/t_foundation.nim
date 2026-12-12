@@ -104,6 +104,13 @@ doAssert (fontCmds[0].x, fontCmds[0].y) == (2'i32, 4'i32)
 doAssert (fontCmds[0].w, fontCmds[0].h) == (16'i32, 20'i32)
 doAssert fontCmds[1].x == 18
 
+# Measurement follows the same pen.
+doAssert font.rhiTextWidth("AB", 1) == 17
+doAssert font.rhiTextWidth("A\nB", 1) == 9
+doAssert font.rhiTextWidth("AZB", 1) == 17
+doAssert font.rhiTextWidth("AB", 2) == 34
+doAssert font.rhiTextWidth("AB", 0) == 0
+
 # The command budget bounds the output.
 doAssert rhiTextFont(addr fontCmds[0], 0, 1, font, 0, 0, "AB", 1,
                      0xFFFFFFFF'u32) == 1
