@@ -9,19 +9,19 @@
  * SHA256 76d04c18ea243f42..
  */
 
-#ifndef BONES_RHI_RSX_FONT_H
-#define BONES_RHI_RSX_FONT_H
+#ifndef RHI_RSX_FONT_H
+#define RHI_RSX_FONT_H
 
 #include <stdint.h>
 
-#define BONES_RHI_FONT_FIRST   0x20
-#define BONES_RHI_FONT_LAST    0x7e
-#define BONES_RHI_FONT_COUNT   95
-#define BONES_RHI_FONT_CELL_W  15
-#define BONES_RHI_FONT_CELL_H  14
-#define BONES_RHI_FONT_LINE_H  15
+#define RHI_FONT_FIRST   0x20
+#define RHI_FONT_LAST    0x7e
+#define RHI_FONT_COUNT   95
+#define RHI_FONT_CELL_W  15
+#define RHI_FONT_CELL_H  14
+#define RHI_FONT_LINE_H  15
 
-static const uint16_t rsx2d_font[BONES_RHI_FONT_COUNT][BONES_RHI_FONT_CELL_W] = {
+static const uint16_t rsx2d_font[RHI_FONT_COUNT][RHI_FONT_CELL_W] = {
   {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000}, /*   */
   {0x0000, 0x0000, 0x04fe, 0x043e, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000}, /* ! */
   {0x0000, 0x0000, 0x000e, 0x0000, 0x000e, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000}, /* " */
@@ -119,7 +119,7 @@ static const uint16_t rsx2d_font[BONES_RHI_FONT_COUNT][BONES_RHI_FONT_CELL_W] = 
   {0x0000, 0x0000, 0x0020, 0x0020, 0x0060, 0x0040, 0x0080, 0x0080, 0x0040, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000}, /* ~ */
 };
 
-static const uint8_t rsx2d_font_adv[BONES_RHI_FONT_COUNT] = {
+static const uint8_t rsx2d_font_adv[RHI_FONT_COUNT] = {
    4, /*   */
    4, /* ! */
    5, /* " */
@@ -217,4 +217,4 @@ static const uint8_t rsx2d_font_adv[BONES_RHI_FONT_COUNT] = {
    8, /* ~ */
 };
 
-#endif /* BONES_RHI_RSX_FONT_H */
+#endif /* RHI_RSX_FONT_H */

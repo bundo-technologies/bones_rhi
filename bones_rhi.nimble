@@ -4,7 +4,7 @@ description   = "Deterministic 2D render hardware interface (RSX, null, Vulkan l
 license       = "GPL-3.0-or-later"
 srcDir        = "src"
 requires      "nim >= 2.2.0"
-skipDirs      = @["src/backends/rsx"]
+skipDirs      = @["build"]
 
 task test, "Run the headless ABI/behaviour checks":
   exec "nim c -r --hints:off --warnings:off -d:bonesRhiNull --path:src -o:build/tests/foundation tests/t_foundation.nim"

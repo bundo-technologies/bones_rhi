@@ -22,11 +22,14 @@ in C (RSX first, Vulkan later, plus a headless backend for tests).
 ## Layout
 
 ```
-src/bones_rhi.nim              public types, constants and API
-src/bones_rhi/backends/*.nim   backend implementations (included, zero cost)
-src/backends/rsx/              C backend for the PS3 RSX (fork of ps3_rsx2d)
-tests/                         ABI and headless behaviour checks
-docs/RHI_CONTRACT.md           the normative contract
+src/bones_rhi.nim   public types, constants and API
+src/rhi_null.nim    headless backend (included by -d:bonesRhiNull)
+src/rhi_rsx.nim     RSX bindings (included by default)
+src/text.nim        text layout for the shared SpriteFont path
+src/rsx/            C backend for the PS3 RSX (fork of ps3_rsx2d)
+bindings/rhi.h      public C ABI shared by the backends
+tests/              ABI and headless behaviour checks
+docs/RHI_CONTRACT.md  the normative contract
 ```
 
 ## Build

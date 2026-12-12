@@ -17,7 +17,9 @@ so the game looks the same everywhere.
 | Host arena (PS3) | 16 MiB (command buffer 1 MiB + vertex streams) |
 | Presentation | 60 Hz default, 30 Hz accepted |
 
-Command struct is 40 bytes, little/big-endian neutral (int32/uint32 only):
+The command struct is 40 bytes and the stats struct is five int32 (20 bytes);
+both are little/big-endian neutral (int32/uint32 only) and are checked by the
+backends at compile time:
 
 ```nim
 type RhiCmd = object

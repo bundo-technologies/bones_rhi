@@ -51,16 +51,16 @@ proc rhiClear*(rgb: uint32) =
 proc rhiDraw*(cmds: ptr RhiCmd, count: int): int =
   if count <= 0 or cmds.isNil:
     return 0
-  nullStats.submitted += count
+  nullStats.submitted += int32(count)
   let room = RhiMaxCommands - nullCmds.len
   let taken = min(count, room)
   if taken < count:
-    nullStats.dropped += count - taken
+    nullStats.dropped += int32(count - taken)
     nullError = reOverflow
   let table = cast[ptr UncheckedArray[RhiCmd]](cmds)
   for i in 0 ..< taken:
     nullCmds.add table[i]
-  nullStats.drawn += taken
+  nullStats.drawn += int32(taken)
   taken
 
 proc rhiPresent*(id: int): bool =
@@ -81,7 +81,7 @@ proc rhiSetTextureSlot*(slot, width, height: int, rgba: pointer): bool =
 proc rhiClearTextureSlot*(slot: int) =
   if slot >= 0 and slot < RhiTextureSlots and nullTextures[slot]:
     nullTextures[slot] = false
-    dec nullStats.textures
+    nullStats.textures -= 1
 
 proc rhiStats*(): RhiStats =
   nullStats

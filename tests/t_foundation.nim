@@ -2,7 +2,7 @@
 ## and text metrics. Run with `nimble test`.
 
 import bones_rhi
-import bones_rhi/text
+import text
 
 static:
   doAssert sizeof(RhiCmd) == 40

@@ -7,19 +7,19 @@
 #include <rsx/mm.h>
 #include <rsx/rsx.h>
 
-#include "bones_rhi_rsx.h"
+#include "rhi_rsx.h"
 #include "color_vpo.h"
 #include "color_fpo.h"
 #include "tex_vpo.h"
 #include "tex_fpo.h"
 #include "texui_fpo.h"
 
-#define BONES_RHI_MAX_CMDS 8192
-#define BONES_RHI_MAX_VERTS (BONES_RHI_MAX_CMDS * 4)
-#define BONES_RHI_FILL_FLOATS 7
-#define BONES_RHI_MAX_BLEND_QUADS 8192
-#define BONES_RHI_MAX_TEX_QUADS 8192
-#define BONES_RHI_TEX_FLOATS 9
+#define RHI_MAX_CMDS 8192
+#define RHI_MAX_VERTS (RHI_MAX_CMDS * 4)
+#define RHI_FILL_FLOATS 7
+#define RHI_MAX_BLEND_QUADS 8192
+#define RHI_MAX_TEX_QUADS 8192
+#define RHI_TEX_FLOATS 9
 
 #define GCM_LABEL_INDEX 255
 
@@ -29,7 +29,7 @@ static u32 g_res_height;
 static void *g_io_base;
 static u32 g_cb_size;
 
-static int g_presentation_hz = BONES_RHI_PRESENTATION_60HZ;
+static int g_presentation_hz = RHI_PRESENTATION_60HZ;
 static int g_present_interval = 1;
 static u64 g_next_present_vblank;
 static u32 g_flip_mode = GCM_FLIP_VSYNC;
@@ -38,7 +38,7 @@ static u32 g_flip_mode = GCM_FLIP_VSYNC;
  * begin_frame); textures and arenaBytes are live values. last_error is sticky
  * and reports the most recent failure. */
 static RhiStats g_stats;
-static int g_last_error = BONES_RHI_OK;
+static int g_last_error = RHI_OK;
 static u32 g_arena_bytes;
 
 static u32 g_depth_offset;
@@ -65,20 +65,20 @@ static void sync_range(void *ptr, u32 size)
 static int rsx2d_init_context(void *host_addr, u32 host_size)
 {
   g_io_base = host_addr;
-  g_cb_size = BONES_RHI_CB_SIZE;
+  g_cb_size = RHI_RSX_CB_SIZE;
 #if defined(__powerpc64__)
   if (gcmInitDefaultFifoMode(GCM_DEFAULT_FIFO_MODE_CONDITIONAL) != 0)
     return 0;
-  if (gcmInitBody(&g_ctx, BONES_RHI_CB_SIZE, host_size, host_addr) != 0 ||
+  if (gcmInitBody(&g_ctx, RHI_RSX_CB_SIZE, host_size, host_addr) != 0 ||
       g_ctx == NULL)
     return 0;
   /* Own the whole command buffer as one fragment. begin_frame() cycles it
    * before the end is reached, so the firmware fragment callback (whose wrap
    * target is invalid on PPC64) is never invoked. */
-  g_ctx->end = (u32 *)((u8 *)host_addr + BONES_RHI_CB_SIZE - 4);
+  g_ctx->end = (u32 *)((u8 *)host_addr + RHI_RSX_CB_SIZE - 4);
   return rsxHeapInit() != 0;
 #else
-  if (rsxInit(&g_ctx, BONES_RHI_CB_SIZE, host_size, host_addr) != 0 ||
+  if (rsxInit(&g_ctx, RHI_RSX_CB_SIZE, host_size, host_addr) != 0 ||
       g_ctx == NULL)
     return 0;
   return 1;
@@ -109,15 +109,15 @@ static void wait_rsx_idle(gcmContextData *context)
  * the buffer, jump to a fixed label slot and wait for the RSX to acknowledge
  * it. Normal frames keep writing linearly, so the rewind costs one sync per
  * lap instead of one per frame. */
-#define BONES_RHI_FIFO_LABEL_OFFSET 0x1000u
-#define BONES_RHI_FIFO_HEAD_WORDS 16384u
-#define BONES_RHI_FIFO_RESERVE (256u * 1024u)
-#define BONES_RHI_FIFO_START_OFFSET \
-  (BONES_RHI_FIFO_LABEL_OFFSET + 4u * 4u + BONES_RHI_FIFO_HEAD_WORDS * 4u)
+#define RHI_FIFO_LABEL_OFFSET 0x1000u
+#define RHI_FIFO_HEAD_WORDS 16384u
+#define RHI_FIFO_RESERVE (256u * 1024u)
+#define RHI_FIFO_START_OFFSET \
+  (RHI_FIFO_LABEL_OFFSET + 4u * 4u + RHI_FIFO_HEAD_WORDS * 4u)
 
 static u32 g_rewind_label;
 
-int bones_rhi_begin_frame(void)
+int rhi_begin_frame(void)
 {
   gcmControlRegister *ctrl;
   volatile u32 *label_addr;
@@ -137,7 +137,7 @@ int bones_rhi_begin_frame(void)
    * buffer end is installed as the context end in rsx2d_init_context(), so
    * the firmware callback is never reached in this path. */
   gcmAddressToOffset(g_ctx->current, &off);
-  if (off + BONES_RHI_FIFO_RESERVE < g_cb_size)
+  if (off + RHI_FIFO_RESERVE < g_cb_size)
     return 1;
 
   ctrl = gcmGetControlRegister();
@@ -153,14 +153,14 @@ int bones_rhi_begin_frame(void)
    * safe to reuse; the NOPs keep the RSX busy while the caller writes the
    * first commands of the new frame. */
   tail = g_ctx->current;
-  g_ctx->current = (u32 *)((u8 *)g_io_base + BONES_RHI_FIFO_LABEL_OFFSET);
+  g_ctx->current = (u32 *)((u8 *)g_io_base + RHI_FIFO_LABEL_OFFSET);
   label = ++g_rewind_label;
   rsxSetWriteBackendLabel(g_ctx, GCM_LABEL_INDEX, label);
-  rsxSetNopCommand(g_ctx, BONES_RHI_FIFO_HEAD_WORDS);
+  rsxSetNopCommand(g_ctx, RHI_FIFO_HEAD_WORDS);
   g_ctx->current = tail;
 
   /* Publish the wrap jump at the previous tail. */
-  rsxSetJumpCommand(g_ctx, BONES_RHI_FIFO_LABEL_OFFSET);
+  rsxSetJumpCommand(g_ctx, RHI_FIFO_LABEL_OFFSET);
   __asm__ __volatile__("sync" ::: "memory");
   gcmAddressToOffset(g_ctx->current, &off);
   ctrl->put = off;
@@ -169,8 +169,8 @@ int bones_rhi_begin_frame(void)
   while (*label_addr != label)
     usleep(30);
 
-  g_ctx->begin = (u32 *)((u8 *)g_io_base + BONES_RHI_FIFO_LABEL_OFFSET);
-  g_ctx->current = (u32 *)((u8 *)g_io_base + BONES_RHI_FIFO_START_OFFSET);
+  g_ctx->begin = (u32 *)((u8 *)g_io_base + RHI_FIFO_LABEL_OFFSET);
+  g_ctx->current = (u32 *)((u8 *)g_io_base + RHI_FIFO_START_OFFSET);
   g_ctx->end = (u32 *)((u8 *)g_io_base + g_cb_size - 4);
   gcmAddressToOffset(g_ctx->current, &off);
   ctrl->put = off;
@@ -186,10 +186,10 @@ static rsxFragmentProgram *g_rect_fp;
 static void *g_rect_vp_ucode;
 static u32 g_rect_fp_offset;
 
-#define BONES_RHI_RECT_VPO_WORDS ((160u + 3u) / 4u)
-#define BONES_RHI_RECT_FPO_WORDS ((80u + 3u) / 4u)
-static u32 g_rect_vp_blob[BONES_RHI_RECT_VPO_WORDS];
-static u32 g_rect_fp_blob[BONES_RHI_RECT_FPO_WORDS];
+#define RHI_RECT_VPO_WORDS ((160u + 3u) / 4u)
+#define RHI_RECT_FPO_WORDS ((80u + 3u) / 4u)
+static u32 g_rect_vp_blob[RHI_RECT_VPO_WORDS];
+static u32 g_rect_fp_blob[RHI_RECT_FPO_WORDS];
 
 static rsxProgramAttrib *g_attr_pos;
 static rsxProgramAttrib *g_attr_color;
@@ -206,12 +206,12 @@ static u32 g_tex_fp_offset;
 static rsxFragmentProgram *g_texui_fp;
 static u32 g_texui_fp_offset;
 
-#define BONES_RHI_TEX_VPO_WORDS ((192u + 3u) / 4u)
-#define BONES_RHI_TEX_FPO_WORDS ((128u + 3u) / 4u)
-#define BONES_RHI_TEXUI_FPO_WORDS ((176u + 3u) / 4u)
-static u32 g_tex_vp_blob[BONES_RHI_TEX_VPO_WORDS];
-static u32 g_tex_fp_blob[BONES_RHI_TEX_FPO_WORDS];
-static u32 g_texui_fp_blob[BONES_RHI_TEXUI_FPO_WORDS];
+#define RHI_TEX_VPO_WORDS ((192u + 3u) / 4u)
+#define RHI_TEX_FPO_WORDS ((128u + 3u) / 4u)
+#define RHI_TEXUI_FPO_WORDS ((176u + 3u) / 4u)
+static u32 g_tex_vp_blob[RHI_TEX_VPO_WORDS];
+static u32 g_tex_fp_blob[RHI_TEX_FPO_WORDS];
+static u32 g_texui_fp_blob[RHI_TEXUI_FPO_WORDS];
 
 /* Ucode copies the RSX must own for the lifetime of the context. */
 static void *g_rect_fp_ucode_mem;
@@ -242,22 +242,22 @@ static u32 g_ui_cap;
 static int g_ui_w;
 static int g_ui_h;
 
-typedef struct bones_rhi_texture_slot {
+typedef struct rhi_texture_slot {
   void *mem;
   u32 offset;
   u32 cap;
   int w;
   int h;
-} bones_rhi_texture_slot;
+} rhi_texture_slot;
 
-static bones_rhi_texture_slot g_extra_tex[BONES_RHI_TEXTURE_SLOTS - 2u];
+static rhi_texture_slot g_extra_tex[RHI_TEXTURE_SLOTS - 2u];
 
 static int texture_slot_get(int slot, void **mem, u32 *offset, int *w, int *h)
 {
-  bones_rhi_texture_slot *t;
+  rhi_texture_slot *t;
   if (slot == 0) { *mem = g_tex_mem; *offset = g_tex_offset; *w = g_tex_w; *h = g_tex_h; return g_tex_mem != NULL; }
   if (slot == 1) { *mem = g_ui_mem; *offset = g_ui_offset; *w = g_ui_w; *h = g_ui_h; return g_ui_mem != NULL; }
-  if (slot < 2 || slot >= (int)BONES_RHI_TEXTURE_SLOTS) return 0;
+  if (slot < 2 || slot >= (int)RHI_TEXTURE_SLOTS) return 0;
   t = &g_extra_tex[slot - 2]; *mem = t->mem; *offset = t->offset; *w = t->w; *h = t->h;
   return t->mem != NULL;
 }
@@ -271,8 +271,8 @@ static int pipeline_init(void)
 
   memset(g_rect_vp_blob, 0, sizeof(g_rect_vp_blob));
   memset(g_rect_fp_blob, 0, sizeof(g_rect_fp_blob));
-  memcpy(g_rect_vp_blob, bones_rhi_color_vpo, bones_rhi_color_vpo_size);
-  memcpy(g_rect_fp_blob, bones_rhi_color_fpo, bones_rhi_color_fpo_size);
+  memcpy(g_rect_vp_blob, rhi_color_vpo, rhi_color_vpo_size);
+  memcpy(g_rect_fp_blob, rhi_color_fpo, rhi_color_fpo_size);
 
   g_rect_vp = (rsxVertexProgram *)g_rect_vp_blob;
   g_rect_fp = (rsxFragmentProgram *)g_rect_fp_blob;
@@ -297,7 +297,7 @@ static int pipeline_init(void)
     return 0;
   }
 
-  g_fill_verts = rsxMemalign(64, BONES_RHI_MAX_VERTS * BONES_RHI_FILL_FLOATS * sizeof(float));
+  g_fill_verts = rsxMemalign(64, RHI_MAX_VERTS * RHI_FILL_FLOATS * sizeof(float));
   if (g_fill_verts == NULL) {
     rsxFree(buf);
     return 0;
@@ -305,8 +305,8 @@ static int pipeline_init(void)
 
   memset(g_tex_vp_blob, 0, sizeof(g_tex_vp_blob));
   memset(g_tex_fp_blob, 0, sizeof(g_tex_fp_blob));
-  memcpy(g_tex_vp_blob, bones_rhi_tex_vpo, bones_rhi_tex_vpo_size);
-  memcpy(g_tex_fp_blob, bones_rhi_tex_fpo, bones_rhi_tex_fpo_size);
+  memcpy(g_tex_vp_blob, rhi_tex_vpo, rhi_tex_vpo_size);
+  memcpy(g_tex_fp_blob, rhi_tex_fpo, rhi_tex_fpo_size);
 
   g_tex_vp = (rsxVertexProgram *)g_tex_vp_blob;
   g_tex_fp = (rsxFragmentProgram *)g_tex_fp_blob;
@@ -341,7 +341,7 @@ static int pipeline_init(void)
     return 0;
   }
 
-  g_tex_verts = rsxMemalign(64, BONES_RHI_MAX_TEX_QUADS * 4 * BONES_RHI_TEX_FLOATS * sizeof(float));
+  g_tex_verts = rsxMemalign(64, RHI_MAX_TEX_QUADS * 4 * RHI_TEX_FLOATS * sizeof(float));
   if (g_tex_verts == NULL) {
     rsxFree(buf);
     rsxFree(g_fill_verts);
@@ -353,7 +353,7 @@ static int pipeline_init(void)
    * discards transparent texels. Both stay resident because one frame draws
    * the sprite pass and the UI pass with a different program. */
   memset(g_texui_fp_blob, 0, sizeof(g_texui_fp_blob));
-  memcpy(g_texui_fp_blob, bones_rhi_texui_fpo, bones_rhi_texui_fpo_size);
+  memcpy(g_texui_fp_blob, rhi_texui_fpo, rhi_texui_fpo_size);
   g_texui_fp = (rsxFragmentProgram *)g_texui_fp_blob;
 
   rsxFragmentProgramGetUCode(g_texui_fp, &fp_ucode, &fpsize);
@@ -373,7 +373,7 @@ static int pipeline_init(void)
   }
   g_texui_fp_ucode_mem = buf;
 
-  g_ui_verts = rsxMemalign(64, BONES_RHI_MAX_TEX_QUADS * 4 * BONES_RHI_TEX_FLOATS * sizeof(float));
+  g_ui_verts = rsxMemalign(64, RHI_MAX_TEX_QUADS * 4 * RHI_TEX_FLOATS * sizeof(float));
   if (g_ui_verts == NULL) {
     rsxFree(g_tex_verts);
     g_tex_verts = NULL;
@@ -383,7 +383,7 @@ static int pipeline_init(void)
     return 0;
   }
 
-  g_blend_verts = rsxMemalign(64, BONES_RHI_MAX_BLEND_QUADS * 4 * BONES_RHI_FILL_FLOATS * sizeof(float));
+  g_blend_verts = rsxMemalign(64, RHI_MAX_BLEND_QUADS * 4 * RHI_FILL_FLOATS * sizeof(float));
   if (g_blend_verts == NULL) {
     rsxFree(g_tex_verts);
     g_tex_verts = NULL;
@@ -399,7 +399,7 @@ static int pipeline_init(void)
 static void pipeline_free(void)
 {
   int i;
-  for (i = 0; i < (int)(BONES_RHI_TEXTURE_SLOTS - 2u); i++) {
+  for (i = 0; i < (int)(RHI_TEXTURE_SLOTS - 2u); i++) {
     if (g_extra_tex[i].mem) rsxFree(g_extra_tex[i].mem);
     memset(&g_extra_tex[i], 0, sizeof(g_extra_tex[i]));
   }
@@ -476,7 +476,7 @@ static int init_backend(int width, int height, void *host_addr, int host_size)
     g_ctx = NULL;
     return 0;
   }
-  g_presentation_hz = BONES_RHI_PRESENTATION_60HZ;
+  g_presentation_hz = RHI_PRESENTATION_60HZ;
   g_present_interval = 1;
   g_next_present_vblank = 0;
   g_flip_mode = GCM_FLIP_VSYNC;
@@ -511,10 +511,10 @@ static int init_backend(int width, int height, void *host_addr, int host_size)
   return 1;
 }
 
-int bones_rhi_init(int width, int height, void *host_addr, int host_size)
+int rhi_init(int width, int height, void *host_addr, int host_size)
 {
   if (!init_backend(width, height, host_addr, host_size)) {
-    g_last_error = BONES_RHI_INIT;
+    g_last_error = RHI_INIT;
     return 0;
   }
   return 1;
@@ -522,7 +522,7 @@ int bones_rhi_init(int width, int height, void *host_addr, int host_size)
 
 static void clear_texture_backend(void);
 
-void bones_rhi_shutdown(void)
+void rhi_shutdown(void)
 {
   if (g_ctx == NULL)
     return;
@@ -536,7 +536,7 @@ void bones_rhi_shutdown(void)
   g_ctx = NULL;
 }
 
-int bones_rhi_get_resolution(int *width, int *height)
+int rhi_get_resolution(int *width, int *height)
 {
   if (width)
     *width = (int)g_res_width;
@@ -545,21 +545,21 @@ int bones_rhi_get_resolution(int *width, int *height)
   return g_res_width > 0 && g_res_height > 0;
 }
 
-static bones_rhi_fb g_framebuffers[BONES_RHI_MAX_FRAMEBUFFERS];
+static rhi_fb g_framebuffers[RHI_RSX_MAX_FRAMEBUFFERS];
 
-static bones_rhi_fb *framebuffer_find(int id)
+static rhi_fb *framebuffer_find(int id)
 {
   int i;
-  for (i = 0; i < BONES_RHI_MAX_FRAMEBUFFERS; i++) {
+  for (i = 0; i < RHI_RSX_MAX_FRAMEBUFFERS; i++) {
     if (g_framebuffers[i].ptr != NULL && g_framebuffers[i].id == id)
       return &g_framebuffers[i];
   }
   return NULL;
 }
 
-void bones_rhi_bind_framebuffer(int id)
+void rhi_bind_framebuffer(int id)
 {
-  bones_rhi_fb *buffer = framebuffer_find(id);
+  rhi_fb *buffer = framebuffer_find(id);
   gcmSurface sf;
 
   if (buffer == NULL)
@@ -598,7 +598,7 @@ void bones_rhi_bind_framebuffer(int id)
   rsxSetSurface(g_ctx, &sf);
 }
 
-void bones_rhi_clear(uint32_t rgb)
+void rhi_clear(uint32_t rgb)
 {
   uint32_t bg = 0xff000000 | (rgb & 0x00ffffff);
   rsxSetClearColor(g_ctx, bg);
@@ -625,25 +625,25 @@ static int flip_buffer(int id)
   return 1;
 }
 
-void bones_rhi_flip(int id)
+void rhi_flip(int id)
 {
   (void)flip_buffer(id);
 }
 
-int bones_rhi_set_presentation_hz(int hz)
+int rhi_set_presentation_hz(int hz)
 {
-  if (hz != BONES_RHI_PRESENTATION_30HZ &&
-      hz != BONES_RHI_PRESENTATION_60HZ)
+  if (hz != RHI_PRESENTATION_30HZ &&
+      hz != RHI_PRESENTATION_60HZ)
     return 0;
 
   g_presentation_hz = hz;
-  g_present_interval = (hz == BONES_RHI_PRESENTATION_30HZ) ? 2 : 1;
+  g_present_interval = (hz == RHI_PRESENTATION_30HZ) ? 2 : 1;
   /* Present the next frame immediately, then keep the new cadence. */
   g_next_present_vblank = 0;
   return 1;
 }
 
-int bones_rhi_present(int id)
+int rhi_present(int id)
 {
   u64 now;
   u64 next;
@@ -670,7 +670,7 @@ int bones_rhi_present(int id)
 
   wait_flip();
   if (!flip_buffer(id)) {
-    g_last_error = BONES_RHI_PRESENT;
+    g_last_error = RHI_PRESENT;
     return 0;
   }
 
@@ -681,12 +681,12 @@ int bones_rhi_present(int id)
 
 static int add_framebuffer_backend(int id, int width, int height)
 {
-  bones_rhi_fb *buffer = NULL;
+  rhi_fb *buffer = NULL;
   int pitch, size, i;
 
   if (width <= 0 || height <= 0 || id < 0)
     return 0;
-  for (i = 0; i < BONES_RHI_MAX_FRAMEBUFFERS; i++) {
+  for (i = 0; i < RHI_RSX_MAX_FRAMEBUFFERS; i++) {
     if (g_framebuffers[i].ptr != NULL && g_framebuffers[i].id == id) {
       buffer = &g_framebuffers[i];
       break;
@@ -725,10 +725,10 @@ static int add_framebuffer_backend(int id, int width, int height)
   return 1;
 }
 
-int bones_rhi_add_framebuffer(int id, int width, int height)
+int rhi_add_framebuffer(int id, int width, int height)
 {
   if (!add_framebuffer_backend(id, width, height)) {
-    g_last_error = BONES_RHI_FRAMEBUFFER;
+    g_last_error = RHI_FRAMEBUFFER;
     return 0;
   }
   return 1;
@@ -775,10 +775,10 @@ static void emit_texquad(float *v, const RhiCmd *c, int use_alpha)
   float fg = (float)((c->color >> 8) & 0xff) / 255.0f;
   float fb = (float)(c->color & 0xff) / 255.0f;
   float fa = use_alpha ? (float)((c->color >> 24) & 0xff) / 255.0f : 1.0f;
-  float u0 = (float)c->u0 / (float)BONES_RHI_UV_SCALE;
-  float v0 = (float)c->v0 / (float)BONES_RHI_UV_SCALE;
-  float u1 = (float)c->u1 / (float)BONES_RHI_UV_SCALE;
-  float v1 = (float)c->v1 / (float)BONES_RHI_UV_SCALE;
+  float u0 = (float)c->u0 / (float)RHI_UV_SCALE;
+  float v0 = (float)c->v0 / (float)RHI_UV_SCALE;
+  float u1 = (float)c->u1 / (float)RHI_UV_SCALE;
+  float v1 = (float)c->v1 / (float)RHI_UV_SCALE;
 
   v[0] = l; v[1] = t; v[2] = 0.0f; v[3] = fr; v[4] = fg; v[5] = fb; v[6] = fa; v[7] = u0; v[8] = v0;
   v[9] = r; v[10] = t; v[11] = 0.0f; v[12] = fr; v[13] = fg; v[14] = fb; v[15] = fa; v[16] = u1; v[17] = v0;
@@ -843,35 +843,35 @@ static void tex_pass_draw(void *verts, int first_quad, int quads)
 {
   u32 v_offset;
 
-  verts = (float *)verts + first_quad * 4 * BONES_RHI_TEX_FLOATS;
-  sync_range(verts, (u32)quads * 4u * BONES_RHI_TEX_FLOATS * sizeof(float));
+  verts = (float *)verts + first_quad * 4 * RHI_TEX_FLOATS;
+  sync_range(verts, (u32)quads * 4u * RHI_TEX_FLOATS * sizeof(float));
   rsxAddressToOffset(verts, &v_offset);
   rsxBindVertexArrayAttrib(g_ctx, g_tex_attr_pos->index, 0, v_offset,
-                           BONES_RHI_TEX_FLOATS * sizeof(float), 3, GCM_VERTEX_DATA_TYPE_F32,
+                           RHI_TEX_FLOATS * sizeof(float), 3, GCM_VERTEX_DATA_TYPE_F32,
                            GCM_LOCATION_RSX);
   rsxBindVertexArrayAttrib(g_ctx, g_tex_attr_color->index, 0,
-                           v_offset + 3 * sizeof(float), BONES_RHI_TEX_FLOATS * sizeof(float),
+                           v_offset + 3 * sizeof(float), RHI_TEX_FLOATS * sizeof(float),
                            4, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
   rsxBindVertexArrayAttrib(g_ctx, g_tex_attr_uv->index, 0,
-                           v_offset + 7 * sizeof(float), BONES_RHI_TEX_FLOATS * sizeof(float),
+                           v_offset + 7 * sizeof(float), RHI_TEX_FLOATS * sizeof(float),
                            2, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
 
   rsxDrawVertexArray(g_ctx, GCM_TYPE_QUADS, 0, quads * 4);
   rsxInvalidateVertexCache(g_ctx);
 }
 
-typedef struct bones_rhi_draw_run {
+typedef struct rhi_draw_run {
   u16 first;
   u16 count;
   u8 kind;
   u8 alpha;
   u8 texture_slot;
   u16 clip_x, clip_y, clip_w, clip_h;
-} bones_rhi_draw_run;
+} rhi_draw_run;
 
 /* Singleton renderer: frame submission is not re-entrant, so keeping the
  * run table out of the PPU stack preserves the small default thread stack. */
-static bones_rhi_draw_run g_draw_runs[BONES_RHI_MAX_CMDS];
+static rhi_draw_run g_draw_runs[RHI_MAX_CMDS];
 
 static void rect_pass_draw(void *verts, int first_quad, int quads)
 {
@@ -880,23 +880,23 @@ static void rect_pass_draw(void *verts, int first_quad, int quads)
 
   if (quads <= 0)
     return;
-  first = (float *)verts + first_quad * 4 * BONES_RHI_FILL_FLOATS;
-  sync_range(first, (u32)quads * 4u * BONES_RHI_FILL_FLOATS * sizeof(float));
+  first = (float *)verts + first_quad * 4 * RHI_FILL_FLOATS;
+  sync_range(first, (u32)quads * 4u * RHI_FILL_FLOATS * sizeof(float));
   rsxLoadVertexProgram(g_ctx, g_rect_vp, g_rect_vp_ucode);
   rsxLoadFragmentProgramLocation(g_ctx, g_rect_fp, g_rect_fp_offset, GCM_LOCATION_RSX);
   rsxAddressToOffset(first, &v_offset);
   rsxBindVertexArrayAttrib(g_ctx, g_attr_pos->index, 0, v_offset,
-                           BONES_RHI_FILL_FLOATS * sizeof(float), 3,
+                           RHI_FILL_FLOATS * sizeof(float), 3,
                            GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
   rsxBindVertexArrayAttrib(g_ctx, g_attr_color->index, 0,
                            v_offset + 3 * sizeof(float),
-                           BONES_RHI_FILL_FLOATS * sizeof(float), 4,
+                           RHI_FILL_FLOATS * sizeof(float), 4,
                            GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
   rsxDrawVertexArray(g_ctx, GCM_TYPE_QUADS, 0, quads * 4);
   rsxInvalidateVertexCache(g_ctx);
 }
 
-int bones_rhi_draw(const RhiCmd *commands, int count)
+int rhi_draw(const RhiCmd *commands, int count)
 {
   int i, runs_n = 0, fill_count = 0, blend_count = 0, tex_count = 0, ui_count = 0;
   int clip_x = 0, clip_y = 0, clip_w = (int)g_res_width, clip_h = (int)g_res_height;
@@ -906,10 +906,10 @@ int bones_rhi_draw(const RhiCmd *commands, int count)
   if (commands == NULL || count <= 0)
     return 0;
   g_stats.submitted += count;
-  if (count > BONES_RHI_MAX_CMDS) {
-    g_stats.dropped += count - BONES_RHI_MAX_CMDS;
-    g_last_error = BONES_RHI_OVERFLOW;
-    count = BONES_RHI_MAX_CMDS;
+  if (count > RHI_MAX_CMDS) {
+    g_stats.dropped += count - RHI_MAX_CMDS;
+    g_last_error = RHI_OVERFLOW;
+    count = RHI_MAX_CMDS;
   }
   g_stats.drawn += count;
 
@@ -919,18 +919,18 @@ int bones_rhi_draw(const RhiCmd *commands, int count)
    * the inexpensive one-draw batch for an ordinary run of like commands. */
   for (i = 0; i < count; i++) {
     const RhiCmd *c = &commands[i];
-    u32 kind = c->kind & BONES_RHI_CMD_KIND_MASK;
-    u32 slot_code = (c->kind & BONES_RHI_CMD_TEXTURE_SLOT_MASK) >> BONES_RHI_CMD_TEXTURE_SLOT_SHIFT;
+    u32 kind = c->kind & RHI_CMD_KIND_MASK;
+    u32 slot_code = (c->kind & RHI_CMD_TEXTURE_SLOT_MASK) >> RHI_CMD_TEXTURE_SLOT_SHIFT;
     u8 texture_slot = (u8)(slot_code ? slot_code - 1u :
-                            (kind == BONES_RHI_CMD_TEXTURED_QUAD_UI ? 1u : 0u));
+                            (kind == RHI_CMD_TEXTURED_QUAD_UI ? 1u : 0u));
     int slot = -1;
     u8 alpha = (u8)(c->color >> 24);
 
-    if (kind == BONES_RHI_CMD_RESET_CLIP) {
+    if (kind == RHI_CMD_RESET_CLIP) {
       clip_x = 0; clip_y = 0; clip_w = (int)g_res_width; clip_h = (int)g_res_height;
       continue;
     }
-    if (kind == BONES_RHI_CMD_SET_CLIP) {
+    if (kind == RHI_CMD_SET_CLIP) {
       int right, bottom;
       clip_x = c->x < 0 ? 0 : c->x; clip_y = c->y < 0 ? 0 : c->y;
       right = c->x + c->w; bottom = c->y + c->h;
@@ -940,22 +940,22 @@ int bones_rhi_draw(const RhiCmd *commands, int count)
       clip_h = bottom > clip_y ? bottom - clip_y : 0;
       continue;
     }
-    if (kind == BONES_RHI_CMD_FILL_RECT && fill_count < BONES_RHI_MAX_CMDS) {
-      emit_fill((float *)g_fill_verts + fill_count * 4 * BONES_RHI_FILL_FLOATS,
+    if (kind == RHI_CMD_FILL_RECT && fill_count < RHI_MAX_CMDS) {
+      emit_fill((float *)g_fill_verts + fill_count * 4 * RHI_FILL_FLOATS,
                 c->x, c->y, c->w, c->h, c->color);
       slot = fill_count++;
-    } else if (kind == BONES_RHI_CMD_BLEND_RECT && blend_count < BONES_RHI_MAX_BLEND_QUADS) {
-      emit_fill((float *)g_blend_verts + blend_count * 4 * BONES_RHI_FILL_FLOATS,
+    } else if (kind == RHI_CMD_BLEND_RECT && blend_count < RHI_MAX_BLEND_QUADS) {
+      emit_fill((float *)g_blend_verts + blend_count * 4 * RHI_FILL_FLOATS,
                 c->x, c->y, c->w, c->h, c->color);
       slot = blend_count++;
-    } else if ((kind == BONES_RHI_CMD_TEXTURED_QUAD ||
-                kind == BONES_RHI_CMD_TEXTURED_QUAD_ALPHA) &&
-               tex_count < BONES_RHI_MAX_TEX_QUADS) {
-      emit_texquad((float *)g_tex_verts + tex_count * 4 * BONES_RHI_TEX_FLOATS, c,
-                   kind == BONES_RHI_CMD_TEXTURED_QUAD_ALPHA);
+    } else if ((kind == RHI_CMD_TEXTURED_QUAD ||
+                kind == RHI_CMD_TEXTURED_QUAD_ALPHA) &&
+               tex_count < RHI_MAX_TEX_QUADS) {
+      emit_texquad((float *)g_tex_verts + tex_count * 4 * RHI_TEX_FLOATS, c,
+                   kind == RHI_CMD_TEXTURED_QUAD_ALPHA);
       slot = tex_count++;
-    } else if (kind == BONES_RHI_CMD_TEXTURED_QUAD_UI && ui_count < BONES_RHI_MAX_TEX_QUADS) {
-      emit_texquad((float *)g_ui_verts + ui_count * 4 * BONES_RHI_TEX_FLOATS, c, 1);
+    } else if (kind == RHI_CMD_TEXTURED_QUAD_UI && ui_count < RHI_MAX_TEX_QUADS) {
+      emit_texquad((float *)g_ui_verts + ui_count * 4 * RHI_TEX_FLOATS, c, 1);
       slot = ui_count++;
     }
     if (slot < 0)
@@ -965,9 +965,9 @@ int bones_rhi_draw(const RhiCmd *commands, int count)
         g_draw_runs[runs_n - 1].texture_slot == texture_slot &&
         g_draw_runs[runs_n - 1].clip_x == (u16)clip_x && g_draw_runs[runs_n - 1].clip_y == (u16)clip_y &&
         g_draw_runs[runs_n - 1].clip_w == (u16)clip_w && g_draw_runs[runs_n - 1].clip_h == (u16)clip_h &&
-        ((kind != BONES_RHI_CMD_BLEND_RECT &&
-          kind != BONES_RHI_CMD_TEXTURED_QUAD_UI &&
-          kind != BONES_RHI_CMD_TEXTURED_QUAD_ALPHA) ||
+        ((kind != RHI_CMD_BLEND_RECT &&
+          kind != RHI_CMD_TEXTURED_QUAD_UI &&
+          kind != RHI_CMD_TEXTURED_QUAD_ALPHA) ||
          g_draw_runs[runs_n - 1].alpha == alpha)) {
       g_draw_runs[runs_n - 1].count++;
     } else {
@@ -997,7 +997,7 @@ int bones_rhi_draw(const RhiCmd *commands, int count)
   for (i = 0; i < 8; i++) rsxSetViewportClip(g_ctx, i, w, h);
 
   for (i = 0; i < runs_n; i++) {
-    const bones_rhi_draw_run *run = &g_draw_runs[i];
+    const rhi_draw_run *run = &g_draw_runs[i];
     u32 ca = (u32)run->alpha << 24;
     void *texture_mem = NULL;
     u32 texture_offset = 0;
@@ -1005,11 +1005,11 @@ int bones_rhi_draw(const RhiCmd *commands, int count)
     if (run->clip_w == 0 || run->clip_h == 0) continue;
     rsxSetScissor(g_ctx, run->clip_x, run->clip_y, run->clip_w, run->clip_h);
     switch (run->kind) {
-    case BONES_RHI_CMD_FILL_RECT:
+    case RHI_CMD_FILL_RECT:
       rsxSetBlendEnable(g_ctx, GCM_FALSE);
       rect_pass_draw(g_fill_verts, run->first, run->count);
       break;
-    case BONES_RHI_CMD_BLEND_RECT:
+    case RHI_CMD_BLEND_RECT:
       if (ca == 0u) break;
       rsxSetBlendColor(g_ctx, ca, ca);
       rsxSetBlendFunc(g_ctx, GCM_CONSTANT_ALPHA, GCM_ONE_MINUS_CONSTANT_ALPHA,
@@ -1018,12 +1018,12 @@ int bones_rhi_draw(const RhiCmd *commands, int count)
       rsxSetBlendEnable(g_ctx, GCM_TRUE);
       rect_pass_draw(g_blend_verts, run->first, run->count);
       break;
-    case BONES_RHI_CMD_TEXTURED_QUAD:
+    case RHI_CMD_TEXTURED_QUAD:
       if (!texture_slot_get(run->texture_slot, &texture_mem, &texture_offset, &texture_w, &texture_h) || texture_w <= 0 || texture_h <= 0) break;
       tex_pass_begin(texture_mem, texture_offset, texture_w, texture_h, g_tex_fp, g_tex_fp_offset);
       tex_pass_draw(g_tex_verts, run->first, run->count);
       break;
-    case BONES_RHI_CMD_TEXTURED_QUAD_ALPHA:
+    case RHI_CMD_TEXTURED_QUAD_ALPHA:
       if (ca == 0u || !texture_slot_get(run->texture_slot, &texture_mem, &texture_offset, &texture_w, &texture_h) || texture_w <= 0 || texture_h <= 0) break;
       /* RPCS3 ignores ordinary fragment SRC_ALPHA on the display buffer.
        * texui provides a stable texel-alpha cutout; the command alpha fades
@@ -1037,7 +1037,7 @@ int bones_rhi_draw(const RhiCmd *commands, int count)
       rsxSetBlendEnable(g_ctx, GCM_TRUE);
       tex_pass_draw(g_tex_verts, run->first, run->count);
       break;
-    case BONES_RHI_CMD_TEXTURED_QUAD_UI:
+    case RHI_CMD_TEXTURED_QUAD_UI:
       if (ca == 0u || !texture_slot_get(run->texture_slot, &texture_mem, &texture_offset, &texture_w, &texture_h) || texture_w <= 0 || texture_h <= 0) break;
       tex_pass_begin(texture_mem, texture_offset, texture_w, texture_h, g_texui_fp, g_texui_fp_offset);
       rsxSetBlendColor(g_ctx, ca, ca);
@@ -1060,7 +1060,7 @@ static int set_texture_backend(int width, int height, const void *rgba)
   u32 size;
 
   if (rgba == NULL || width <= 0 || height <= 0 || (width % 16) != 0 ||
-      width > BONES_RHI_TEXTURE_MAX_DIM || height > BONES_RHI_TEXTURE_MAX_DIM)
+      width > RHI_TEXTURE_MAX_DIM || height > RHI_TEXTURE_MAX_DIM)
     return 0;
   size = (u32)width * (u32)height * 4u;
 
@@ -1108,7 +1108,7 @@ static int set_ui_texture_backend(int width, int height, const void *rgba)
   u32 size;
 
   if (rgba == NULL || width <= 0 || height <= 0 || (width % 16) != 0 ||
-      width > BONES_RHI_TEXTURE_MAX_DIM || height > BONES_RHI_TEXTURE_MAX_DIM)
+      width > RHI_TEXTURE_MAX_DIM || height > RHI_TEXTURE_MAX_DIM)
     return 0;
   size = (u32)width * (u32)height * 4u;
 
@@ -1136,7 +1136,7 @@ static int set_ui_texture_backend(int width, int height, const void *rgba)
   return 1;
 }
 
-static void bones_rhi_clear_ui_texture(void)
+static void rhi_clear_ui_texture(void)
 {
   if (g_ui_mem) {
     rsxFree(g_ui_mem);
@@ -1148,33 +1148,33 @@ static void bones_rhi_clear_ui_texture(void)
   g_ui_h = 0;
 }
 
-int bones_rhi_set_texture_slot(int slot, int width, int height, const void *rgba)
+int rhi_set_texture_slot(int slot, int width, int height, const void *rgba)
 {
-  bones_rhi_texture_slot *t;
+  rhi_texture_slot *t;
   u32 size;
   /* PS3 pitch rule: width * 4 bytes must be 64-byte aligned. Rejecting here
    * keeps a bad upload from sampling garbage later. */
   if (rgba == NULL || width <= 0 || height <= 0 || slot < 0 ||
-      slot >= (int)BONES_RHI_TEXTURE_SLOTS || (width % 16) != 0) {
-    g_last_error = BONES_RHI_TEXTURE;
+      slot >= (int)RHI_TEXTURE_SLOTS || (width % 16) != 0) {
+    g_last_error = RHI_TEXTURE;
     return 0;
   }
-  if (width > BONES_RHI_TEXTURE_MAX_DIM || height > BONES_RHI_TEXTURE_MAX_DIM) {
+  if (width > RHI_TEXTURE_MAX_DIM || height > RHI_TEXTURE_MAX_DIM) {
     fprintf(stderr, "[bones_rhi] texture %dx%d exceeds %d; rejected\n",
-            width, height, BONES_RHI_TEXTURE_MAX_DIM);
-    g_last_error = BONES_RHI_TEXTURE;
+            width, height, RHI_TEXTURE_MAX_DIM);
+    g_last_error = RHI_TEXTURE;
     return 0;
   }
   if (slot == 0) {
     if (set_texture_backend(width, height, rgba))
       return 1;
-    g_last_error = BONES_RHI_TEXTURE;
+    g_last_error = RHI_TEXTURE;
     return 0;
   }
   if (slot == 1) {
     if (set_ui_texture_backend(width, height, rgba))
       return 1;
-    g_last_error = BONES_RHI_TEXTURE;
+    g_last_error = RHI_TEXTURE;
     return 0;
   }
   t = &g_extra_tex[slot - 2]; size = (u32)width * (u32)height * 4u;
@@ -1188,12 +1188,12 @@ int bones_rhi_set_texture_slot(int slot, int width, int height, const void *rgba
   memcpy(t->mem, rgba, size); sync_range(t->mem, size); t->w = width; t->h = height; return 1;
 }
 
-void bones_rhi_clear_texture_slot(int slot)
+void rhi_clear_texture_slot(int slot)
 {
-  bones_rhi_texture_slot *t;
+  rhi_texture_slot *t;
   if (slot == 0) { clear_texture_backend(); return; }
-  if (slot == 1) { bones_rhi_clear_ui_texture(); return; }
-  if (slot < 2 || slot >= (int)BONES_RHI_TEXTURE_SLOTS) return;
+  if (slot == 1) { rhi_clear_ui_texture(); return; }
+  if (slot < 2 || slot >= (int)RHI_TEXTURE_SLOTS) return;
   t = &g_extra_tex[slot - 2]; if (t->mem) rsxFree(t->mem); memset(t, 0, sizeof(*t));
 }
 
@@ -1208,25 +1208,25 @@ static int live_texture_count(void)
     n++;
   if (g_ui_mem != NULL)
     n++;
-  for (i = 0; i < (int)(BONES_RHI_TEXTURE_SLOTS - 2u); i++) {
+  for (i = 0; i < (int)(RHI_TEXTURE_SLOTS - 2u); i++) {
     if (g_extra_tex[i].mem != NULL)
       n++;
   }
   return n;
 }
 
-void bones_rhi_stats(RhiStats *out)
+void rhi_stats(RhiStats *out)
 {
   if (out == NULL)
     return;
-  out->submitted = (int64_t)g_stats.submitted;
-  out->drawn = (int64_t)g_stats.drawn;
-  out->dropped = (int64_t)g_stats.dropped;
-  out->textures = (int64_t)live_texture_count();
-  out->arenaBytes = (int64_t)g_arena_bytes;
+  out->submitted = (int32_t)g_stats.submitted;
+  out->drawn = (int32_t)g_stats.drawn;
+  out->dropped = (int32_t)g_stats.dropped;
+  out->textures = (int32_t)live_texture_count();
+  out->arenaBytes = (int32_t)g_arena_bytes;
 }
 
-int bones_rhi_last_error(void)
+int rhi_last_error(void)
 {
   return g_last_error;
 }

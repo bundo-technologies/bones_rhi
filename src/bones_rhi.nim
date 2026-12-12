@@ -31,11 +31,12 @@ type
     color*: uint32
 
   RhiStats* = object
-    submitted*: int
-    drawn*: int
-    dropped*: int
-    textures*: int
-    arenaBytes*: int
+    ## Fixed 20-byte layout (five int32); see bindings/rhi.h.
+    submitted*: int32
+    drawn*: int32
+    dropped*: int32
+    textures*: int32
+    arenaBytes*: int32
 
   RhiError* = enum
     reOk = 0
@@ -62,6 +63,6 @@ proc rhiCmdSlot*(kind: uint32): int =
   int(kind shr RhiSlotShift) - 1
 
 when defined(bonesRhiNull):
-  include bones_rhi/backends/null_impl
+  include rhi_null
 else:
-  include bones_rhi/backends/rsx_impl
+  include rhi_rsx
