@@ -1280,6 +1280,10 @@ int bvk_draw_batch(uint32_t kind, int slot, const int scissor[4],
     batch->alpha = verts[0].color >> 24;
     batch->first = (uint32_t)(g.ringUsed / sizeof(BvkVertex));
     batch->count = (uint32_t)vertCount;
+    /* The batch records live in the arena and are reused every frame, so the
+     * scissor flag must be cleared explicitly; otherwise a frame that draws
+     * without a clip inherits the previous frame's scissor at the same index. */
+    batch->hasScissor = 0;
     if (scissor != NULL) {
         batch->hasScissor = 1;
         memcpy(batch->scissor, scissor, sizeof(batch->scissor));
