@@ -11,7 +11,16 @@ task test, "Run the headless ABI/behaviour checks":
 
 task testvk, "Vulkan image tests against the ref raster (skips without a device)":
   exec "mkdir -p build/tests"
-  exec "nim c -r --hints:off --warnings:off -d:bonesRhiNull --path:src -o:build/tests/t_vulkan_images tests/t_vulkan_images.nim"
+  exec "nim c -r --hints:off --warnings:off -d:bonesRhiNull --path:src " &
+       "--nimcache:build/nimcache-vk " &
+       "-o:build/tests/t_vulkan_images tests/t_vulkan_images.nim"
+
+task testvkfresh, "Vulkan image tests with a clean cache (after editing C)":
+  ## Nim's cache does not always notice changes in the C files the test
+  ## compiles through {.compile.}, so a run can silently exercise the previous
+  ## device.c. Use this after touching src/vk or src/ui.c.
+  exec "rm -rf build/nimcache-vk build/tests/t_vulkan_images"
+  exec "nimble testvk"
 
 task testabi, "Compile-time ABI checks only":
   exec "nim check --hints:off --warnings:off -d:bonesRhiNull --path:src tests/t_foundation.nim"
