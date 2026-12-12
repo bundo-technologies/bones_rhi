@@ -55,9 +55,9 @@ type
     cmds: seq[RhiCmd]
 
 static:
-  # x, y, u, v, color are five 4-byte fields: the real layout is 20 bytes, not
-  # the "16 bytes" the agreed interface note claims. Reported to coordination;
-  # the stream sizes its ring with sizeof, so either layout stays safe.
+  # x, y, u, v, color are five 4-byte fields: 20 bytes. The "16 bytes" note
+  # in the first interface draft was a documentation error; coordination
+  # confirmed 20 is correct (u/v need the full 16.16 range).
   doAssert sizeof(BvkVertex) == 20, "BvkVertex layout changed"
 
 proc bvkStreamInit(width, height: cint, arena: pointer,

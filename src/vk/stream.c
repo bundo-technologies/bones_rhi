@@ -21,8 +21,12 @@
  * state change), dropped counts discarded commands, so drawn + dropped ==
  * submitted.
  *
- * bvk_stream_init takes a dedicated region of the host arena for the vertex
- * ring; the Vulkan device suballocates its own resources from the rest.
+ * Arena protocol (decided with the device lane): the device reserves the HEAD
+ * of the host arena with its documented BVK_DEVICE_ARENA_BYTES constant, and
+ * bvk_init slices the tail for the stream:
+ *   bvk_stream_init(w, h, (char *)arena + BVK_DEVICE_ARENA_BYTES,
+ *                   size - BVK_DEVICE_ARENA_BYTES);
+ * The stream never invents its own split of the arena.
  */
 
 #include <stdint.h>
@@ -31,25 +35,11 @@
 
 #include "../../bindings/rhi.h"
 
-#if defined(__has_include)
-#  if __has_include("device.h")
-#    include "device.h"
-#    define BVK_HAVE_DEVICE_H 1
-#  endif
-#endif
+#include "device.h"   /* BvkVertex and bvk_draw_batch: one definition, UI B's */
 
-#ifndef BVK_HAVE_DEVICE_H
-/* device.h is not in the tree yet (the UI lane owns it). This is the agreed
- * internal interface copied verbatim; keep it in sync until the header lands. */
-typedef struct {
-    int32_t  x, y;      /* pixel position, top-left origin */
-    int32_t  u, v;      /* UV in 16.16 fixed point (RHI_UV_SCALE = 65536) */
-    uint32_t color;     /* tint 0xAARRGGBB */
-} BvkVertex;            /* 16 bytes, no padding */
-
-int bvk_draw_batch(uint32_t kind, int slot, const int scissor[4],
-                   const BvkVertex *verts, int vertCount);
-#endif
+/* u/v need the full 32-bit 16.16 range, so the record is 20 bytes. Guard the
+ * layout here so a silent change on the device side fails the build. */
+typedef char bvk_vertex_is_20_bytes[(sizeof(BvkVertex) == 20) ? 1 : -1];
 
 #define BVK_VERT_CAPACITY (RHI_MAX_COMMANDS * 6)
 
