@@ -7,11 +7,15 @@ typedef struct {
     int32_t  x, y;      /* posição em pixels, origem topo-esquerda */
     int32_t  u, v;      /* UV em ponto fixo 16.16 (RHI_UV_SCALE = 65536) */
     uint32_t color;     /* tint 0xAARRGGBB */
-} BvkVertex;            /* 16 bytes, sem padding */
+} BvkVertex;
+
+/* 5 campos de 4 bytes: 20 bytes, sem padding (u/v são 16.16 e precisam dos
+ * 32 bits). O comentário antigo dizia 16; este assert é o contrato. */
+_Static_assert(sizeof(BvkVertex) == 20, "BvkVertex must stay 20 bytes");
 
 /* Divisão da arena combinada com a lane do stream: o device fica com a
  * cabeça (bookkeeping) e o stream com a cauda (anel de vértices). */
-#define BVK_DEVICE_ARENA_BYTES (1024u * 1024u)
+#define BVK_DEVICE_ARENA_BYTES (4u * 1024u * 1024u)
 
 /* Ciclo de vida. arena/size vêm do rhiInit; nada de malloc por recurso. */
 int  bvk_init(int width, int height, void *arena, size_t arena_size);

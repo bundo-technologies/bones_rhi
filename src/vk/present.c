@@ -33,11 +33,12 @@ int bvk_present_headless(int framebufferId, void *dst,
     int rc;
 
     if (dst == NULL || outWidth == NULL || outHeight == NULL)
-        return -1;
+        return 0;
 
+    /* Convention shared with device.c: 1 = success, 0 = failure. */
     rc = bvk_end_frame(framebufferId);
-    if (rc != 0)
-        return rc;
+    if (rc == 0)
+        return 0;
 
     return bvk_read_pixels(dst, outWidth, outHeight);
 }

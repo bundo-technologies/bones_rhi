@@ -2,3 +2,4 @@ build/
 nimcache/
 *.o
 *.a
+src/vk/shaders/build/

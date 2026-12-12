@@ -166,7 +166,7 @@ int bvk_stream_init(int width, int height, void *arena, size_t arena_size) {
     int capacity;
 
     if (width <= 0 || height <= 0 || arena == NULL)
-        return -1;
+        return 0;
     memset(&g_stream, 0, sizeof(g_stream));
 
     base = (uintptr_t)arena;
@@ -176,7 +176,7 @@ int bvk_stream_init(int width, int height, void *arena, size_t arena_size) {
     if (capacity > BVK_VERT_CAPACITY)
         capacity = BVK_VERT_CAPACITY;
     if (capacity < 6)
-        return -1;
+        return 0;
 
     g_stream.width = width;
     g_stream.height = height;
@@ -185,7 +185,7 @@ int bvk_stream_init(int width, int height, void *arena, size_t arena_size) {
     g_stream.clipW = width;
     g_stream.clipH = height;
     g_streamReady = 1;
-    return 0;
+    return 1;
 }
 
 void bvk_stream_begin_frame(void) {

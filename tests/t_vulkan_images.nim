@@ -231,7 +231,7 @@ block oracleChecks:
 
 block streamChecks:
   var arena: array[8192 * 6, BvkVertex]
-  doAssert bvkStreamInit(64, 64, addr arena[0], csize_t(sizeof(arena))) == 0
+  doAssert bvkStreamInit(64, 64, addr arena[0], csize_t(sizeof(arena))) == 1
   when not HasDevice: captured.setLen(0)
   bvkStreamBeginFrame()
 
@@ -302,6 +302,7 @@ block sceneChecks:
 when HasDevice:
   {.compile: "../src/vk/device.c".}
   {.compile: "../src/vk/present.c".}
+  {.passL: "-lvulkan".}
 
   proc bvkInit(width, height: cint, arena: pointer,
                arenaSize: csize_t): cint {.importc: "bvk_init".}
@@ -310,6 +311,8 @@ when HasDevice:
                          rgba: pointer): cint
     {.importc: "bvk_texture_slot_set".}
   proc bvkBeginFrame(clearRgb: uint32): cint {.importc: "bvk_begin_frame".}
+  proc rhiAddFramebuffer(id, width, height: cint): cint
+    {.importc: "rhi_add_framebuffer".}
   proc bvkReady(): cint {.importc: "bvk_ready".}
   proc bvkPresentHeadless(framebufferId: cint, dst: pointer,
                           outWidth, outHeight: ptr cint): cint
@@ -320,17 +323,19 @@ when HasDevice:
     Height = 64
     ArenaSize = 32 * 1024 * 1024
 
-  if bvkReady() == 0:
+  let arena = alloc0(ArenaSize)
+  let initialized = bvkInit(cint(Width), cint(Height), arena,
+                            csize_t(ArenaSize div 2)) == 1
+  if not initialized or bvkReady() == 0:
     echo "t_vulkan_images: SKIP (Vulkan device not ready)"
+    if initialized:
+      bvkShutdown()
   else:
-    let arena = alloc0(ArenaSize)
-    doAssert bvkInit(cint(Width), cint(Height), arena,
-                     csize_t(ArenaSize div 2)) == 0
     # The stream ring takes the tail of the arena, the device the head.
     doAssert bvkStreamInit(cint(Width), cint(Height),
                            cast[pointer](cast[uint](arena) +
                                          uint(ArenaSize div 2)),
-                           csize_t(ArenaSize div 2)) == 0
+                           csize_t(ArenaSize div 2)) == 1
     var worst = 0
     var worstScene = ""
     let scenes = buildScenes()
@@ -341,15 +346,16 @@ when HasDevice:
       for tex in scene.textures:
         doAssert bvkTextureSlotSet(cint(textureSlot), cint(tex.width),
                                    cint(tex.height),
-                                   addr tex.pixels[0]) == 0
+                                   addr tex.pixels[0]) == 1
         inc textureSlot
-      doAssert bvkBeginFrame(scene.clear and 0x00FFFFFF'u32) == 0
+      doAssert rhiAddFramebuffer(0, cint(scene.width), cint(scene.height)) == 1
+      doAssert bvkBeginFrame(scene.clear and 0x00FFFFFF'u32) == 1
       bvkStreamBeginFrame()
       discard bvkStreamSubmit(addr scene.cmds[0], cint(scene.cmds.len))
       var actual = initFramebuffer(scene.width, scene.height)
       var outW, outH: cint
       doAssert bvkPresentHeadless(0, addr actual.pixels[0],
-                                  addr outW, addr outH) == 0
+                                  addr outW, addr outH) == 1
       doAssert int(outW) == scene.width and int(outH) == scene.height
       doAssert geometryMatches(expected, actual, scene.clear),
         scene.name & ": geometry diverged"
