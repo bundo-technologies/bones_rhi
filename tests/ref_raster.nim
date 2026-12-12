@@ -21,7 +21,8 @@ import bones_rhi
 
 type
   Texture* = object
-    ## RGBA8 atlas, 0xAARRGGBB straight alpha, pitch = width * 4.
+    ## A8R8G8B8 atlas exactly as uploaded: words are 0xAARRGGBB
+    ## (pitch = width * 4, same buffer the RSX backend hands over).
     width*, height*: int
     pixels*: seq[uint32]
 
@@ -83,8 +84,18 @@ proc mulRgb(texel, tint: uint32): uint32 =
        channel(texel, 8) * channel(tint, 8) div 255,
        channel(texel, 0) * channel(tint, 0) div 255)
 
+proc argbToRgba*(color: uint32): uint32 =
+  ## 0xAARRGGBB logical colour -> RGBA8 memory word (bytes R,G,B,A).
+  (color and 0xFF00FF00'u32) or ((color and 0xFF'u32) shl 16) or
+    ((color shr 16) and 0xFF'u32)
+
+proc rgbaToArgb*(word: uint32): uint32 =
+  ## RGBA8 readback word -> 0xAARRGGBB (framebuffer bytes R,G,B,A on a
+  ## little-endian host). The same repack as argbToRgba.
+  argbToRgba(word)
+
 proc sampleNearest*(tex: Texture, u, v: int32): uint32 =
-  ## Texel under a 16.16 UV, clamped to the texture edges.
+  ## Stored 0xAARRGGBB texel under a 16.16 UV, clamped to the texture edges.
   if tex.width <= 0 or tex.height <= 0: return 0
   let tx = clamp(int((int64(u) * int64(tex.width)) div 65536), 0, tex.width - 1)
   let ty = clamp(int((int64(v) * int64(tex.height)) div 65536), 0, tex.height - 1)

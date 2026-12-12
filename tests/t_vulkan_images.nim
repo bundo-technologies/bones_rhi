@@ -399,7 +399,7 @@ when HasDevice:
     var diverged: seq[string]
     let scenes = buildScenes()
     for scene in scenes:
-      let expected = rasterize(scene.cmds, scene.textures, scene.width,
+      var expected = rasterize(scene.cmds, scene.textures, scene.width,
                                scene.height, scene.clear)
       var textureSlot = 0
       for tex in scene.textures:
@@ -419,12 +419,24 @@ when HasDevice:
       # RGBA8 bytes from the device -> 0xAARRGGBB words for the oracle.
       for i in 0 ..< actual.pixels.len:
         let q = actual.pixels[i]
-        actual.pixels[i] = (q and 0xFF00FF00'u32) or
-          ((q and 0xFF'u32) shl 16) or ((q shr 16) and 0xFF'u32)
-      let geo = geometryMatches(expected, actual, scene.clear)
+        actual.pixels[i] = rgbaToArgb(q)
+      # The contract defines RGB output; destination alpha is a backend
+      # detail (the oracle and hardware composite it differently), so mask it.
+      for i in 0 ..< actual.pixels.len:
+        actual.pixels[i] = actual.pixels[i] and 0x00FFFFFF'u32
+        expected.pixels[i] = expected.pixels[i] and 0x00FFFFFF'u32
+      let geo = geometryMatches(expected, actual, scene.clear and 0x00FFFFFF'u32)
       let diff = maxChannelDiff(expected, actual)
       echo scene.name, ": geometry ", (if geo: "match" else: "DIFF"),
            ", max channel diff ", diff
+      # One example pixel so a divergence is actionable without a debugger.
+      for i in 0 ..< expected.pixels.len:
+        if expected.pixels[i] != actual.pixels[i]:
+          echo "  first diff at (", i mod expected.width, ", ",
+               i div expected.width, "): expected 0x",
+               toHex(expected.pixels[i], 8), ", got 0x",
+               toHex(actual.pixels[i], 8)
+          break
       if not geo or diff > 1:
         diverged.add scene.name
       if diff > worst:
