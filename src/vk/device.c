@@ -15,7 +15,12 @@
  *  - Texture pitch is width*4 with no 64-byte alignment requirement. The RSX
  *    backend pads the pitch; accepting the unaligned width here means every
  *    texture the RSX backend accepts also works on Vulkan (the reverse is not
- *    true, which is the intended portability direction).
+ *    true, which is the intended portability direction). Decision on contract
+ *    section 3 ("reject or pad widths whose pitch is not 64-byte aligned"):
+ *    the backend ACCEPTS unaligned widths on purpose, because the port already
+ *    pads at load time (see the pitch comments in the game's render/texture.nim
+ *    and render/font.nim) and rejecting here would only add a second place to
+ *    keep in sync. Vulkan has no pitch requirement, so nothing is lost.
  *  - Presentation is headless in phase 1: there is no swapchain. A frame
  *    renders into the offscreen framebuffer image and bvk_read_pixels copies
  *    it back for tests, so rhiPresent is a no-op beyond ending the frame.
