@@ -18,8 +18,10 @@ layout(location = 0) out vec2 vUv;
 layout(location = 1) out vec4 vColor;
 
 void main() {
+    // Vulkan's viewport maps NDC y = -1 to the top of the framebuffer
+    // (unlike OpenGL), so the top-left pixel origin is y = -1 directly.
     gl_Position = vec4(float(inPos.x) / pc.screenW * 2.0 - 1.0,
-                       1.0 - float(inPos.y) / pc.screenH * 2.0,
+                       float(inPos.y) / pc.screenH * 2.0 - 1.0,
                        0.0, 1.0);
     vUv = vec2(inUv) / 65536.0;
     vColor = vec4(float((inColor >> 16) & 0xffu),

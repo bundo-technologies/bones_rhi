@@ -1,6 +1,11 @@
 #version 450
 // Textured fragment stage: nearest-sampled atlas, per-kind cutout, tint.
 // The atlas slots are a partially bound array (descriptor indexing).
+//
+// Matches the reference rasterizer: the tint multiplies RGB only and the
+// texel alpha survives, so the textured pipeline's straight-alpha blend uses
+// the texel's own coverage. The UI/alpha kinds take their blend alpha from
+// the command through the blend-constant register (set by device.c).
 
 layout(push_constant) uniform Push {
     float screenW;
@@ -21,5 +26,5 @@ void main() {
     if (pc.cutout != 0 && texel.a < 0.5) {
         discard;
     }
-    outColor = texel * vColor;
+    outColor = vec4(texel.rgb * vColor.rgb, texel.a);
 }

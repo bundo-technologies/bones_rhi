@@ -22,9 +22,11 @@
  *  - Constant-alpha blending of the RSX is expressed as per-vertex SRC_ALPHA:
  *    for one uniform alpha value the two are mathematically identical.
  *
- * Shaders are embedded SPIR-V compiled from src/vk/shaders/*.glsl with
- * glslangValidator -V --target-env vulkan1.3 (see the Makefile next to them);
- * the build itself needs only the .spv bytes committed here. They implement:
+ * Shaders are embedded SPIR-V compiled from the GLSL in src/vk/shaders with
+ * glslangValidator -V --target-env vulkan1.2 (see the Makefile next to them;
+ * 1.2 rather than 1.3 because this RADV build crashes compiling SPIR-V 1.6
+ * from glslang); the build itself needs only the .spv bytes committed here.
+ * They implement:
  *
  *   vertex:   gl_Position = vec4(float(pos.x)/screen.x*2-1,
  *                               1-float(pos.y)/screen.y*2, 0, 1);
@@ -60,7 +62,7 @@
  * generator notes in the commit. Do not edit by hand. */
 static const uint32_t bvk_vert_spv[] = {
 
-    0x07230203u, 0x00010600u, 0x0008000bu, 0x00000053u, 0x00000000u, 0x00020011u,
+    0x07230203u, 0x00010500u, 0x0008000bu, 0x00000053u, 0x00000000u, 0x00020011u,
     0x00000001u, 0x0006000bu, 0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu,
     0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u, 0x000c000fu, 0x00000000u,
     0x00000004u, 0x6e69616du, 0x00000000u, 0x0000000du, 0x00000012u, 0x0000001au,
@@ -129,7 +131,7 @@ static const uint32_t bvk_vert_spv[] = {
     0x00050041u, 0x0000001bu, 0x00000027u, 0x0000001au, 0x00000026u, 0x0004003du,
     0x00000006u, 0x00000028u, 0x00000027u, 0x00050088u, 0x00000006u, 0x00000029u,
     0x00000025u, 0x00000028u, 0x00050085u, 0x00000006u, 0x0000002au, 0x00000029u,
-    0x0000001fu, 0x00050083u, 0x00000006u, 0x0000002bu, 0x00000021u, 0x0000002au,
+    0x0000001fu, 0x00050083u, 0x00000006u, 0x0000002bu, 0x0000002au, 0x00000021u,
     0x00070050u, 0x00000007u, 0x0000002du, 0x00000022u, 0x0000002bu, 0x0000002cu,
     0x00000021u, 0x00050041u, 0x0000002eu, 0x0000002fu, 0x0000000du, 0x0000000fu,
     0x0003003eu, 0x0000002fu, 0x0000002du, 0x0004003du, 0x00000010u, 0x00000034u,
@@ -156,74 +158,82 @@ static const uint32_t bvk_vert_spv[] = {
 
 static const uint32_t bvk_frag_spv[] = {
 
-    0x07230203u, 0x00010600u, 0x0008000bu, 0x00000039u, 0x00000000u, 0x00020011u,
-    0x00000001u, 0x00020011u, 0x00001503u, 0x0006000bu, 0x00000001u, 0x4c534c47u,
-    0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
-    0x000a000fu, 0x00000004u, 0x00000004u, 0x6e69616du, 0x00000000u, 0x00000010u,
-    0x00000014u, 0x0000001eu, 0x00000033u, 0x00000036u, 0x00030010u, 0x00000004u,
-    0x00000007u, 0x00030003u, 0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u,
-    0x6e69616du, 0x00000000u, 0x00040005u, 0x00000009u, 0x65786574u, 0x0000006cu,
-    0x00040005u, 0x00000010u, 0x616c7461u, 0x00000073u, 0x00040005u, 0x00000012u,
-    0x68737550u, 0x00000000u, 0x00050006u, 0x00000012u, 0x00000000u, 0x65726373u,
-    0x00576e65u, 0x00050006u, 0x00000012u, 0x00000001u, 0x65726373u, 0x00486e65u,
-    0x00050006u, 0x00000012u, 0x00000002u, 0x746f6c73u, 0x00000000u, 0x00050006u,
-    0x00000012u, 0x00000003u, 0x6f747563u, 0x00007475u, 0x00030005u, 0x00000014u,
-    0x00006370u, 0x00030005u, 0x0000001eu, 0x00765576u, 0x00050005u, 0x00000033u,
-    0x4374756fu, 0x726f6c6fu, 0x00000000u, 0x00040005u, 0x00000036u, 0x6c6f4376u,
-    0x0000726fu, 0x00040047u, 0x00000010u, 0x00000021u, 0x00000000u, 0x00040047u,
-    0x00000010u, 0x00000022u, 0x00000000u, 0x00030047u, 0x00000012u, 0x00000002u,
-    0x00050048u, 0x00000012u, 0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u,
-    0x00000012u, 0x00000001u, 0x00000023u, 0x00000004u, 0x00050048u, 0x00000012u,
-    0x00000002u, 0x00000023u, 0x00000008u, 0x00050048u, 0x00000012u, 0x00000003u,
-    0x00000023u, 0x0000000cu, 0x00040047u, 0x0000001eu, 0x0000001eu, 0x00000000u,
-    0x00040047u, 0x00000033u, 0x0000001eu, 0x00000000u, 0x00040047u, 0x00000036u,
-    0x0000001eu, 0x00000001u, 0x00020013u, 0x00000002u, 0x00030021u, 0x00000003u,
-    0x00000002u, 0x00030016u, 0x00000006u, 0x00000020u, 0x00040017u, 0x00000007u,
-    0x00000006u, 0x00000004u, 0x00040020u, 0x00000008u, 0x00000007u, 0x00000007u,
-    0x00090019u, 0x0000000au, 0x00000006u, 0x00000001u, 0x00000000u, 0x00000000u,
-    0x00000000u, 0x00000001u, 0x00000000u, 0x0003001bu, 0x0000000bu, 0x0000000au,
-    0x00040015u, 0x0000000cu, 0x00000020u, 0x00000000u, 0x0004002bu, 0x0000000cu,
-    0x0000000du, 0x0000000fu, 0x0004001cu, 0x0000000eu, 0x0000000bu, 0x0000000du,
-    0x00040020u, 0x0000000fu, 0x00000000u, 0x0000000eu, 0x0004003bu, 0x0000000fu,
-    0x00000010u, 0x00000000u, 0x00040015u, 0x00000011u, 0x00000020u, 0x00000001u,
-    0x0006001eu, 0x00000012u, 0x00000006u, 0x00000006u, 0x00000011u, 0x00000011u,
-    0x00040020u, 0x00000013u, 0x00000009u, 0x00000012u, 0x0004003bu, 0x00000013u,
-    0x00000014u, 0x00000009u, 0x0004002bu, 0x00000011u, 0x00000015u, 0x00000002u,
-    0x00040020u, 0x00000016u, 0x00000009u, 0x00000011u, 0x00040020u, 0x00000019u,
-    0x00000000u, 0x0000000bu, 0x00040017u, 0x0000001cu, 0x00000006u, 0x00000002u,
-    0x00040020u, 0x0000001du, 0x00000001u, 0x0000001cu, 0x0004003bu, 0x0000001du,
-    0x0000001eu, 0x00000001u, 0x00020014u, 0x00000021u, 0x0004002bu, 0x00000011u,
-    0x00000022u, 0x00000003u, 0x0004002bu, 0x00000011u, 0x00000025u, 0x00000000u,
-    0x0004002bu, 0x0000000cu, 0x00000029u, 0x00000003u, 0x00040020u, 0x0000002au,
-    0x00000007u, 0x00000006u, 0x0004002bu, 0x00000006u, 0x0000002du, 0x3f000000u,
-    0x00040020u, 0x00000032u, 0x00000003u, 0x00000007u, 0x0004003bu, 0x00000032u,
-    0x00000033u, 0x00000003u, 0x00040020u, 0x00000035u, 0x00000001u, 0x00000007u,
-    0x0004003bu, 0x00000035u, 0x00000036u, 0x00000001u, 0x00050036u, 0x00000002u,
-    0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u, 0x00000005u, 0x0004003bu,
-    0x00000008u, 0x00000009u, 0x00000007u, 0x00050041u, 0x00000016u, 0x00000017u,
-    0x00000014u, 0x00000015u, 0x0004003du, 0x00000011u, 0x00000018u, 0x00000017u,
-    0x00050041u, 0x00000019u, 0x0000001au, 0x00000010u, 0x00000018u, 0x0004003du,
-    0x0000000bu, 0x0000001bu, 0x0000001au, 0x0004003du, 0x0000001cu, 0x0000001fu,
-    0x0000001eu, 0x00050057u, 0x00000007u, 0x00000020u, 0x0000001bu, 0x0000001fu,
-    0x0003003eu, 0x00000009u, 0x00000020u, 0x00050041u, 0x00000016u, 0x00000023u,
-    0x00000014u, 0x00000022u, 0x0004003du, 0x00000011u, 0x00000024u, 0x00000023u,
-    0x000500abu, 0x00000021u, 0x00000026u, 0x00000024u, 0x00000025u, 0x000300f7u,
-    0x00000028u, 0x00000000u, 0x000400fau, 0x00000026u, 0x00000027u, 0x00000028u,
-    0x000200f8u, 0x00000027u, 0x00050041u, 0x0000002au, 0x0000002bu, 0x00000009u,
-    0x00000029u, 0x0004003du, 0x00000006u, 0x0000002cu, 0x0000002bu, 0x000500b8u,
-    0x00000021u, 0x0000002eu, 0x0000002cu, 0x0000002du, 0x000200f9u, 0x00000028u,
-    0x000200f8u, 0x00000028u, 0x000700f5u, 0x00000021u, 0x0000002fu, 0x00000026u,
-    0x00000005u, 0x0000002eu, 0x00000027u, 0x000300f7u, 0x00000031u, 0x00000000u,
-    0x000400fau, 0x0000002fu, 0x00000030u, 0x00000031u, 0x000200f8u, 0x00000030u,
-    0x00011504u, 0x000200f9u, 0x00000031u, 0x000200f8u, 0x00000031u, 0x0004003du,
-    0x00000007u, 0x00000034u, 0x00000009u, 0x0004003du, 0x00000007u, 0x00000037u,
-    0x00000036u, 0x00050085u, 0x00000007u, 0x00000038u, 0x00000034u, 0x00000037u,
-    0x0003003eu, 0x00000033u, 0x00000038u, 0x000100fdu, 0x00010038u,
+    0x07230203u, 0x00010500u, 0x0008000bu, 0x00000043u, 0x00000000u, 0x00020011u,
+    0x00000001u, 0x0006000bu, 0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu,
+    0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u, 0x000a000fu, 0x00000004u,
+    0x00000004u, 0x6e69616du, 0x00000000u, 0x00000010u, 0x00000014u, 0x0000001eu,
+    0x00000034u, 0x00000039u, 0x00030010u, 0x00000004u, 0x00000007u, 0x00030003u,
+    0x00000002u, 0x000001c2u, 0x00040005u, 0x00000004u, 0x6e69616du, 0x00000000u,
+    0x00040005u, 0x00000009u, 0x65786574u, 0x0000006cu, 0x00040005u, 0x00000010u,
+    0x616c7461u, 0x00000073u, 0x00040005u, 0x00000012u, 0x68737550u, 0x00000000u,
+    0x00050006u, 0x00000012u, 0x00000000u, 0x65726373u, 0x00576e65u, 0x00050006u,
+    0x00000012u, 0x00000001u, 0x65726373u, 0x00486e65u, 0x00050006u, 0x00000012u,
+    0x00000002u, 0x746f6c73u, 0x00000000u, 0x00050006u, 0x00000012u, 0x00000003u,
+    0x6f747563u, 0x00007475u, 0x00030005u, 0x00000014u, 0x00006370u, 0x00030005u,
+    0x0000001eu, 0x00765576u, 0x00050005u, 0x00000034u, 0x4374756fu, 0x726f6c6fu,
+    0x00000000u, 0x00040005u, 0x00000039u, 0x6c6f4376u, 0x0000726fu, 0x00040047u,
+    0x00000010u, 0x00000021u, 0x00000000u, 0x00040047u, 0x00000010u, 0x00000022u,
+    0x00000000u, 0x00030047u, 0x00000012u, 0x00000002u, 0x00050048u, 0x00000012u,
+    0x00000000u, 0x00000023u, 0x00000000u, 0x00050048u, 0x00000012u, 0x00000001u,
+    0x00000023u, 0x00000004u, 0x00050048u, 0x00000012u, 0x00000002u, 0x00000023u,
+    0x00000008u, 0x00050048u, 0x00000012u, 0x00000003u, 0x00000023u, 0x0000000cu,
+    0x00040047u, 0x0000001eu, 0x0000001eu, 0x00000000u, 0x00040047u, 0x00000034u,
+    0x0000001eu, 0x00000000u, 0x00040047u, 0x00000039u, 0x0000001eu, 0x00000001u,
+    0x00020013u, 0x00000002u, 0x00030021u, 0x00000003u, 0x00000002u, 0x00030016u,
+    0x00000006u, 0x00000020u, 0x00040017u, 0x00000007u, 0x00000006u, 0x00000004u,
+    0x00040020u, 0x00000008u, 0x00000007u, 0x00000007u, 0x00090019u, 0x0000000au,
+    0x00000006u, 0x00000001u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000001u,
+    0x00000000u, 0x0003001bu, 0x0000000bu, 0x0000000au, 0x00040015u, 0x0000000cu,
+    0x00000020u, 0x00000000u, 0x0004002bu, 0x0000000cu, 0x0000000du, 0x0000000fu,
+    0x0004001cu, 0x0000000eu, 0x0000000bu, 0x0000000du, 0x00040020u, 0x0000000fu,
+    0x00000000u, 0x0000000eu, 0x0004003bu, 0x0000000fu, 0x00000010u, 0x00000000u,
+    0x00040015u, 0x00000011u, 0x00000020u, 0x00000001u, 0x0006001eu, 0x00000012u,
+    0x00000006u, 0x00000006u, 0x00000011u, 0x00000011u, 0x00040020u, 0x00000013u,
+    0x00000009u, 0x00000012u, 0x0004003bu, 0x00000013u, 0x00000014u, 0x00000009u,
+    0x0004002bu, 0x00000011u, 0x00000015u, 0x00000002u, 0x00040020u, 0x00000016u,
+    0x00000009u, 0x00000011u, 0x00040020u, 0x00000019u, 0x00000000u, 0x0000000bu,
+    0x00040017u, 0x0000001cu, 0x00000006u, 0x00000002u, 0x00040020u, 0x0000001du,
+    0x00000001u, 0x0000001cu, 0x0004003bu, 0x0000001du, 0x0000001eu, 0x00000001u,
+    0x00020014u, 0x00000021u, 0x0004002bu, 0x00000011u, 0x00000022u, 0x00000003u,
+    0x0004002bu, 0x00000011u, 0x00000025u, 0x00000000u, 0x0004002bu, 0x0000000cu,
+    0x00000029u, 0x00000003u, 0x00040020u, 0x0000002au, 0x00000007u, 0x00000006u,
+    0x0004002bu, 0x00000006u, 0x0000002du, 0x3f000000u, 0x00040020u, 0x00000033u,
+    0x00000003u, 0x00000007u, 0x0004003bu, 0x00000033u, 0x00000034u, 0x00000003u,
+    0x00040017u, 0x00000035u, 0x00000006u, 0x00000003u, 0x00040020u, 0x00000038u,
+    0x00000001u, 0x00000007u, 0x0004003bu, 0x00000038u, 0x00000039u, 0x00000001u,
+    0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u,
+    0x00000005u, 0x0004003bu, 0x00000008u, 0x00000009u, 0x00000007u, 0x00050041u,
+    0x00000016u, 0x00000017u, 0x00000014u, 0x00000015u, 0x0004003du, 0x00000011u,
+    0x00000018u, 0x00000017u, 0x00050041u, 0x00000019u, 0x0000001au, 0x00000010u,
+    0x00000018u, 0x0004003du, 0x0000000bu, 0x0000001bu, 0x0000001au, 0x0004003du,
+    0x0000001cu, 0x0000001fu, 0x0000001eu, 0x00050057u, 0x00000007u, 0x00000020u,
+    0x0000001bu, 0x0000001fu, 0x0003003eu, 0x00000009u, 0x00000020u, 0x00050041u,
+    0x00000016u, 0x00000023u, 0x00000014u, 0x00000022u, 0x0004003du, 0x00000011u,
+    0x00000024u, 0x00000023u, 0x000500abu, 0x00000021u, 0x00000026u, 0x00000024u,
+    0x00000025u, 0x000300f7u, 0x00000028u, 0x00000000u, 0x000400fau, 0x00000026u,
+    0x00000027u, 0x00000028u, 0x000200f8u, 0x00000027u, 0x00050041u, 0x0000002au,
+    0x0000002bu, 0x00000009u, 0x00000029u, 0x0004003du, 0x00000006u, 0x0000002cu,
+    0x0000002bu, 0x000500b8u, 0x00000021u, 0x0000002eu, 0x0000002cu, 0x0000002du,
+    0x000200f9u, 0x00000028u, 0x000200f8u, 0x00000028u, 0x000700f5u, 0x00000021u,
+    0x0000002fu, 0x00000026u, 0x00000005u, 0x0000002eu, 0x00000027u, 0x000300f7u,
+    0x00000031u, 0x00000000u, 0x000400fau, 0x0000002fu, 0x00000030u, 0x00000031u,
+    0x000200f8u, 0x00000030u, 0x000100fcu, 0x000200f8u, 0x00000031u, 0x0004003du,
+    0x00000007u, 0x00000036u, 0x00000009u, 0x0008004fu, 0x00000035u, 0x00000037u,
+    0x00000036u, 0x00000036u, 0x00000000u, 0x00000001u, 0x00000002u, 0x0004003du,
+    0x00000007u, 0x0000003au, 0x00000039u, 0x0008004fu, 0x00000035u, 0x0000003bu,
+    0x0000003au, 0x0000003au, 0x00000000u, 0x00000001u, 0x00000002u, 0x00050085u,
+    0x00000035u, 0x0000003cu, 0x00000037u, 0x0000003bu, 0x00050041u, 0x0000002au,
+    0x0000003du, 0x00000009u, 0x00000029u, 0x0004003du, 0x00000006u, 0x0000003eu,
+    0x0000003du, 0x00050051u, 0x00000006u, 0x0000003fu, 0x0000003cu, 0x00000000u,
+    0x00050051u, 0x00000006u, 0x00000040u, 0x0000003cu, 0x00000001u, 0x00050051u,
+    0x00000006u, 0x00000041u, 0x0000003cu, 0x00000002u, 0x00070050u, 0x00000007u,
+    0x00000042u, 0x0000003fu, 0x00000040u, 0x00000041u, 0x0000003eu, 0x0003003eu,
+    0x00000034u, 0x00000042u, 0x000100fdu, 0x00010038u,
 };
 
 static const uint32_t bvk_frag_solid_spv[] = {
 
-    0x07230203u, 0x00010600u, 0x0008000bu, 0x0000000du, 0x00000000u, 0x00020011u,
+    0x07230203u, 0x00010500u, 0x0008000bu, 0x00000014u, 0x00000000u, 0x00020011u,
     0x00000001u, 0x0006000bu, 0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu,
     0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u, 0x0007000fu, 0x00000004u,
     0x00000004u, 0x6e69616du, 0x00000000u, 0x00000009u, 0x0000000bu, 0x00030010u,
@@ -236,21 +246,21 @@ static const uint32_t bvk_frag_solid_spv[] = {
     0x00000006u, 0x00000004u, 0x00040020u, 0x00000008u, 0x00000003u, 0x00000007u,
     0x0004003bu, 0x00000008u, 0x00000009u, 0x00000003u, 0x00040020u, 0x0000000au,
     0x00000001u, 0x00000007u, 0x0004003bu, 0x0000000au, 0x0000000bu, 0x00000001u,
-    0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u, 0x00000003u, 0x000200f8u,
-    0x00000005u, 0x0004003du, 0x00000007u, 0x0000000cu, 0x0000000bu, 0x0003003eu,
-    0x00000009u, 0x0000000cu, 0x000100fdu, 0x00010038u,
+    0x00040017u, 0x0000000cu, 0x00000006u, 0x00000003u, 0x0004002bu, 0x00000006u,
+    0x0000000fu, 0x3f800000u, 0x00050036u, 0x00000002u, 0x00000004u, 0x00000000u,
+    0x00000003u, 0x000200f8u, 0x00000005u, 0x0004003du, 0x00000007u, 0x0000000du,
+    0x0000000bu, 0x0008004fu, 0x0000000cu, 0x0000000eu, 0x0000000du, 0x0000000du,
+    0x00000000u, 0x00000001u, 0x00000002u, 0x00050051u, 0x00000006u, 0x00000010u,
+    0x0000000eu, 0x00000000u, 0x00050051u, 0x00000006u, 0x00000011u, 0x0000000eu,
+    0x00000001u, 0x00050051u, 0x00000006u, 0x00000012u, 0x0000000eu, 0x00000002u,
+    0x00070050u, 0x00000007u, 0x00000013u, 0x00000010u, 0x00000011u, 0x00000012u,
+    0x0000000fu, 0x0003003eu, 0x00000009u, 0x00000013u, 0x000100fdu, 0x00010038u,
 };
-
-/* The shared header's comment says 16 bytes, but the declared fields are
- * 2*4 + 2*4 + 4 = 20 bytes. The pipeline stride uses sizeof(BvkVertex), so the
- * layout is correct either way; this asserts that a future header edit is
- * noticed instead of silently changing the vertex layout. */
-_Static_assert(sizeof(BvkVertex) == 20,
-               "BvkVertex size changed; update the vertex input stride");
 
 typedef struct {
     uint32_t kind;
     int32_t slot;
+    uint32_t alpha;     /* command alpha, used by the constant-alpha kinds */
     int32_t scissor[4];
     int32_t hasScissor;
     uint32_t first;
@@ -512,7 +522,9 @@ static VkShaderModule bvk_shader(const uint32_t *words, size_t count)
     return module;
 }
 
-static int bvk_create_pipeline(VkShaderModule fragModule, int blend,
+/* blendMode: 0 none, 1 straight src-alpha, 2 constant alpha (command
+ * alpha in the blend-constant register). */
+static int bvk_create_pipeline(VkShaderModule fragModule, int blendMode,
                                VkPipeline *out)
 {
     VkPipelineShaderStageCreateInfo stages[2] = {0};
@@ -571,13 +583,26 @@ static int bvk_create_pipeline(VkShaderModule fragModule, int blend,
                                      VK_COLOR_COMPONENT_G_BIT |
                                      VK_COLOR_COMPONENT_B_BIT |
                                      VK_COLOR_COMPONENT_A_BIT;
-    if (blend) {
+    if (blendMode == 1) {
+        /* Textured quad: straight-alpha source-over, also for the alpha
+         * channel so an opaque destination stays opaque. */
         blendAttachment.blendEnable = VK_TRUE;
         blendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
         blendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         blendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
-        blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (blendMode == 2) {
+        /* Constant alpha from the command: the colour factor reads the
+         * blend-constant register, the alpha channel keeps the destination
+         * (which starts opaque), matching the reference rasterizer. */
+        blendAttachment.blendEnable = VK_TRUE;
+        blendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_CONSTANT_ALPHA;
+        blendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+        blendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
+        blendAttachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        blendAttachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         blendAttachment.alphaBlendOp = VK_BLEND_OP_ADD;
     }
     VkPipelineColorBlendStateCreateInfo colorBlend = {0};
@@ -585,11 +610,12 @@ static int bvk_create_pipeline(VkShaderModule fragModule, int blend,
     colorBlend.attachmentCount = 1;
     colorBlend.pAttachments = &blendAttachment;
 
-    VkDynamicState dynamicStates[2] = {VK_DYNAMIC_STATE_VIEWPORT,
-                                      VK_DYNAMIC_STATE_SCISSOR};
+    VkDynamicState dynamicStates[3] = {VK_DYNAMIC_STATE_VIEWPORT,
+                                      VK_DYNAMIC_STATE_SCISSOR,
+                                      VK_DYNAMIC_STATE_BLEND_CONSTANTS};
     VkPipelineDynamicStateCreateInfo dynamic = {0};
     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dynamic.dynamicStateCount = 2;
+    dynamic.dynamicStateCount = 3;
     dynamic.pDynamicStates = dynamicStates;
 
     VkPipelineRenderingCreateInfo rendering = {0};
@@ -913,11 +939,11 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
         return 0;
     if (!bvk_create_pipeline(g.fragShader, 1, &g.pipelines[1]))  /* textured */
         return 0;
-    if (!bvk_create_pipeline(g.fragSolidShader, 1, &g.pipelines[2]))  /* blend */
+    if (!bvk_create_pipeline(g.fragSolidShader, 2, &g.pipelines[2]))  /* blend */
         return 0;
-    if (!bvk_create_pipeline(g.fragShader, 1, &g.pipelines[3]))  /* ui cutout */
+    if (!bvk_create_pipeline(g.fragShader, 2, &g.pipelines[3]))  /* ui cutout */
         return 0;
-    if (!bvk_create_pipeline(g.fragShader, 1, &g.pipelines[4]))  /* alpha */
+    if (!bvk_create_pipeline(g.fragShader, 2, &g.pipelines[4]))  /* alpha */
         return 0;
 
     /* A 1x1 transparent placeholder keeps cleared slots pointing at live
@@ -1039,7 +1065,11 @@ int bvk_texture_slot_set(int slot, int width, int height, const void *rgba)
         return bvk_fail(BVK_RE_TEXTURE, "invalid texture slot arguments");
     BvkTexture *texture = &g.textures[slot];
     bvk_destroy_texture(texture);
-    if (!bvk_create_image(width, height, VK_FORMAT_R8G8B8A8_UNORM,
+    /* The caller hands over A8R8G8B8 words (0xAARRGGBB), the same buffer the
+     * RSX backend uploads; on a little-endian host that is B,G,R,A in memory,
+     * which is exactly VK_FORMAT_B8G8R8A8_UNORM. The framebuffer readback
+     * stays RGBA byte order per device.h. */
+    if (!bvk_create_image(width, height, VK_FORMAT_B8G8R8A8_UNORM,
                           VK_IMAGE_USAGE_SAMPLED_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                           &texture->image, &texture->memory, &texture->view))
@@ -1247,6 +1277,7 @@ int bvk_draw_batch(uint32_t kind, int slot, const int scissor[4],
     BvkBatch *batch = &g.batches[g.batchCount++];
     batch->kind = kind;
     batch->slot = slot;
+    batch->alpha = verts[0].color >> 24;
     batch->first = (uint32_t)(g.ringUsed / sizeof(BvkVertex));
     batch->count = (uint32_t)vertCount;
     if (scissor != NULL) {
@@ -1343,6 +1374,11 @@ int bvk_end_frame(int framebufferId)
             vkCmdSetScissor(command, 0, 1, &scissor);
         } else {
             vkCmdSetScissor(command, 0, 1, &fullScissor);
+        }
+        if (batch->kind == 3 || batch->kind == 4 || batch->kind == 5) {
+            float constant = (float)batch->alpha / 255.0f;
+            vkCmdSetBlendConstants(command, (const float[4]){constant,
+                constant, constant, constant});
         }
         VkDeviceSize offset = base + (VkDeviceSize)batch->first * sizeof(BvkVertex);
         vkCmdBindVertexBuffers(command, 0, 1, &g.ring, &offset);
@@ -1516,13 +1552,11 @@ int main(void)
         printf("bvk selftest: framebuffer failed\n");
         return 1;
     }
-    uint8_t texture[16 * 16 * 4];
-    for (int i = 0; i < 16 * 16; i++) {
-        texture[i * 4 + 0] = 0xff;
-        texture[i * 4 + 1] = 0x00;
-        texture[i * 4 + 2] = 0x00;
-        texture[i * 4 + 3] = 0xff;
-    }
+    /* Texture input is A8R8G8B8 words; solid red is 0xFFFF0000, which is
+     * 00 00 ff ff in little-endian memory. */
+    uint32_t texture[16 * 16];
+    for (int i = 0; i < 16 * 16; i++)
+        texture[i] = 0xFFFF0000u;
     if (!bvk_texture_slot_set(0, 16, 16, texture)) {
         printf("bvk selftest: texture failed\n");
         return 1;

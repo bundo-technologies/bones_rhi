@@ -6,7 +6,9 @@
 # The game build itself never needs glslang: it compiles the committed arrays.
 
 GLSLANG ?= glslangValidator
-TARGET  ?= vulkan1.3
+# vulkan1.2 emits SPIR-V 1.5: this RADV build segfaults compiling the
+# glslang SPIR-V 1.6 output, and 1.5 is all Vulkan 1.3 devices need.
+TARGET  ?= vulkan1.2
 SOURCES := quad.vert quad.frag solid.frag
 SPV     := $(SOURCES:%=build/%.spv)
 
