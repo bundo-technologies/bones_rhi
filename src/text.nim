@@ -30,9 +30,10 @@ type
     ## Atlas identity plus the metrics rhiTextFont needs.
     atlasSlot*: int            ## texture slot holding the glyph atlas
     atlasWidth*, atlasHeight*: int
+    atlasY*: int               ## vertical offset of this font's block in the atlas
     lineHeight*: int           ## distance between line tops
     ascent*: int               ## line top to baseline
-    glyphs*: seq[RhiGlyph]      ## sorted by codepoint
+    glyphs*: seq[RhiGlyph]      ## sorted by codepoint; y is relative to atlasY
 
 proc rhiGlyphIndex*(font: RhiFont, codepoint: int32): int =
   ## Binary search for a codepoint; -1 when the font has no such glyph.
@@ -82,10 +83,11 @@ proc rhiTextFont*(cmds: ptr RhiCmd, index, maxCommands: int,
       w: int32(glyph.w * scale),
       h: int32(glyph.h * scale),
       u0: int32(((2 * glyph.x + 1) * UvScale) div (2 * font.atlasWidth)),
-      v0: int32(((2 * glyph.y + 1) * UvScale) div (2 * font.atlasHeight)),
+      v0: int32(((2 * (font.atlasY + glyph.y) + 1) * UvScale) div
+                (2 * font.atlasHeight)),
       u1: int32(((2 * (glyph.x + glyph.w) - 1) * UvScale) div
                 (2 * font.atlasWidth)),
-      v1: int32(((2 * (glyph.y + glyph.h) - 1) * UvScale) div
+      v1: int32(((2 * (font.atlasY + glyph.y + glyph.h) - 1) * UvScale) div
                 (2 * font.atlasHeight)),
       color: tint)
     inc result

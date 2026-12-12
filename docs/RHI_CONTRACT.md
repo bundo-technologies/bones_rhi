@@ -62,8 +62,9 @@ Text is geometry; the command stream never carries strings. Two paths share it:
   cell, integer scale, per-glyph advance). `uiTextWidth` / `uiTextHeight` must
   match what `uiText` emits.
 - SpriteFont layout: `rhiTextFont` (src/text.nim) lays out an `RhiFont` the
-  caller supplies: atlas slot and size, line height, ascent, and per glyph a
-  source rect, pen offsets, kerning (reserved) and xAdvance. It emits one
+  caller supplies: atlas slot and size, the font block's vertical offset in
+  the atlas, line height, ascent, and per glyph a source rect (relative to the
+  block), pen offsets, kerning (reserved) and xAdvance. It emits one
   `rhiTexturedQuadAlpha` per glyph with texel-centre UVs, advances the pen by
   xAdvance, and starts a new line at the same column on '\n'. Glyphs missing
   from the font are skipped without advancing; pair kerning is not applied yet.

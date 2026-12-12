@@ -58,7 +58,8 @@ doAssert textCmds[0].w == 8 and textCmds[0].h == 14
 
 # SpriteFont layout: one quad per glyph, pen + offsets, newline, bounds.
 let font = RhiFont(
-  atlasSlot: 11, atlasWidth: 64, atlasHeight: 64, lineHeight: 12, ascent: 10,
+  atlasSlot: 11, atlasWidth: 64, atlasHeight: 64, atlasY: 10,
+  lineHeight: 12, ascent: 10,
   glyphs: @[
     RhiGlyph(codepoint: 65, x: 0, y: 0, w: 8, h: 10,
              xOffset: 1, yOffset: 2, xAdvance: 9),
@@ -79,11 +80,11 @@ doAssert rhiCmdSlot(fontCmds[0].kind) == 11
 doAssert (fontCmds[0].x, fontCmds[0].y) == (101'i32, 202'i32)
 doAssert (fontCmds[0].w, fontCmds[0].h) == (8'i32, 10'i32)
 doAssert (fontCmds[1].x, fontCmds[1].y) == (109'i32, 202'i32)
-# Texel-centre UVs of the A cell in a 64x64 atlas.
+# Texel-centre UVs of the A cell in a 64x64 atlas, shifted by atlasY 10.
 doAssert fontCmds[0].u0 == int32((1 * 65536) div 128)
 doAssert fontCmds[0].u1 == int32((15 * 65536) div 128)
-doAssert fontCmds[0].v0 == int32((1 * 65536) div 128)
-doAssert fontCmds[0].v1 == int32((19 * 65536) div 128)
+doAssert fontCmds[0].v0 == int32((21 * 65536) div 128)
+doAssert fontCmds[0].v1 == int32((39 * 65536) div 128)
 
 # Missing glyphs are skipped without advancing; newline drops a line.
 let lineCount = rhiTextFont(addr fontCmds[0], 0, fontCmds.len, font,
