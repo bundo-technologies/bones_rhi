@@ -1059,7 +1059,8 @@ static int set_texture_backend(int width, int height, const void *rgba)
 {
   u32 size;
 
-  if (rgba == NULL || width <= 0 || height <= 0 || (width % 16) != 0)
+  if (rgba == NULL || width <= 0 || height <= 0 || (width % 16) != 0 ||
+      width > BONES_RHI_TEXTURE_MAX_DIM || height > BONES_RHI_TEXTURE_MAX_DIM)
     return 0;
   size = (u32)width * (u32)height * 4u;
 
@@ -1106,7 +1107,8 @@ static int set_ui_texture_backend(int width, int height, const void *rgba)
 {
   u32 size;
 
-  if (rgba == NULL || width <= 0 || height <= 0 || (width % 16) != 0)
+  if (rgba == NULL || width <= 0 || height <= 0 || (width % 16) != 0 ||
+      width > BONES_RHI_TEXTURE_MAX_DIM || height > BONES_RHI_TEXTURE_MAX_DIM)
     return 0;
   size = (u32)width * (u32)height * 4u;
 
@@ -1154,6 +1156,12 @@ int bones_rhi_set_texture_slot(int slot, int width, int height, const void *rgba
    * keeps a bad upload from sampling garbage later. */
   if (rgba == NULL || width <= 0 || height <= 0 || slot < 0 ||
       slot >= (int)BONES_RHI_TEXTURE_SLOTS || (width % 16) != 0) {
+    g_last_error = BONES_RHI_TEXTURE;
+    return 0;
+  }
+  if (width > BONES_RHI_TEXTURE_MAX_DIM || height > BONES_RHI_TEXTURE_MAX_DIM) {
+    fprintf(stderr, "[bones_rhi] texture %dx%d exceeds %d; rejected\n",
+            width, height, BONES_RHI_TEXTURE_MAX_DIM);
     g_last_error = BONES_RHI_TEXTURE;
     return 0;
   }

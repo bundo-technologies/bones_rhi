@@ -52,6 +52,10 @@
 /* Command buffer reserved inside the host arena. */
 #define BONES_RHI_CB_SIZE 0x100000u
 
+/* Largest texture the RSX backend accepts per dimension. Anything taller or
+ * wider is rejected (reTexture) instead of risking a bad allocation. */
+#define BONES_RHI_TEXTURE_MAX_DIM 4096
+
 /* 40-byte command; layout shared with RhiCmd in src/bones_rhi.nim. */
 typedef struct RhiCmd {
   uint32_t kind;

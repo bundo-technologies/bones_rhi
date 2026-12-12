@@ -84,6 +84,8 @@ boot log must show no `present slow` or dropped commands.
 - `RhiStats` mirrors Nim's five `int` fields; on ppc64 that is 8 bytes each,
   so `sizeof(RhiStats) == 40`. The header asserts it at compile time.
 - Texture upload rejects widths whose `width * 4` pitch is not 64-byte
-  aligned (`width % 16 != 0`) and reports `reTexture`.
+  aligned (`width % 16 != 0`) and any width or height above 4096 (the current
+  NPC atlas is 128x4864, so it must be split before upload). Both failures
+  report `reTexture`; the dimension rejection also logs once to stderr.
 - `bones_rhi_draw` returns the number of commands accepted; commands past the
   8192 limit are dropped and reported through `dropped`/`reOverflow`.
