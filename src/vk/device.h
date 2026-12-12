@@ -36,6 +36,17 @@ typedef struct {
 int  bvk_attach_surface(const BvkNativeWindow *native, int width, int height);
 void bvk_detach_surface(void);
 
+/* Contadores do caminho de apresentação, para a ferramenta de janela e para
+ * diagnosticar recriações: quantas swapchains foram criadas e quantas vezes o
+ * acquire/present respondeu out-of-date ou suboptimal. Zera no attach. */
+typedef struct {
+    int swapchain_creates;
+    int out_of_date;
+    int suboptimal;
+} BvkSurfaceStats;
+
+void bvk_surface_stats(BvkSurfaceStats *out);
+
 /* Slots 0..14, RGBA8 (A8R8G8B8 linear), sem mip, clamp, nearest.
  * pitch = width*4. Largura/altura <= 4096. */
 int  bvk_texture_slot_set(int slot, int width, int height, const void *rgba);

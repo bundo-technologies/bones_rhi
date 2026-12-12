@@ -1,0 +1,273 @@
+/* Window/present test for the bones_rhi Vulkan backend.
+ *
+ * Isolates the swapchain from the game: opens a plain X11 window, attaches a
+ * surface, then runs 300 frames through the real submission path
+ * (bvk_begin_frame -> bvk_stream_submit -> rhi_present), measuring present
+ * intervals and swapchain recreation. It also audits the state that used to
+ * leak between frames: a full-screen fill right after a clipped frame must
+ * paint every pixel, which fails if a stale scissor survives.
+ *
+ * Build/run through nimble:  nimble windowtest   (build + run)
+ *                            nimble windowtestbuild
+ * Headless machines (no DISPLAY) print SKIP and exit 0.
+ */
+
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "device.h"
+#include "rhi.h"
+
+/* Command-stream translation (src/vk/stream.c, UX lane; no public header). */
+int  bvk_stream_init(int width, int height, void *arena, size_t arena_size);
+void bvk_stream_begin_frame(void);
+int  bvk_stream_submit(const RhiCmd *cmds, int count);
+void bvk_stream_counts(int32_t *submitted, int32_t *drawn, int32_t *dropped);
+
+#define WIDTH 1280
+#define HEIGHT 720
+#define FRAMES 300
+#define CHECK_EVERY 60
+#define RESIZE_FRAME 150
+
+static double now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+static int compare_double(const void *a, const void *b)
+{
+    double x = *(const double *)a;
+    double y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+static void fill_rect(RhiCmd *cmd, int x, int y, int w, int h, uint32_t rgb)
+{
+    memset(cmd, 0, sizeof(*cmd));
+    cmd->kind = RHI_CMD_FILL_RECT;
+    cmd->x = x;
+    cmd->y = y;
+    cmd->w = w;
+    cmd->h = h;
+    cmd->color = rgb & 0x00FFFFFFu;
+}
+
+static void textured_rect(RhiCmd *cmd, int slot, int x, int y, int w, int h,
+                          int texW, int texH, uint32_t tint)
+{
+    memset(cmd, 0, sizeof(*cmd));
+    cmd->kind = RHI_CMD_WITH_TEXTURE(RHI_CMD_TEXTURED_QUAD, slot);
+    cmd->x = x;
+    cmd->y = y;
+    cmd->w = w;
+    cmd->h = h;
+    /* Whole atlas, texel-centre UVs like the game's sprites. */
+    cmd->u0 = (int32_t)(65536 / (2 * texW));
+    cmd->v0 = (int32_t)(65536 / (2 * texH));
+    cmd->u1 = (int32_t)(((2 * texW - 1) * 65536) / (2 * texW));
+    cmd->v1 = (int32_t)(((2 * texH - 1) * 65536) / (2 * texH));
+    cmd->color = tint;
+}
+
+static void clip_rect(RhiCmd *cmd, int x, int y, int w, int h)
+{
+    memset(cmd, 0, sizeof(*cmd));
+    cmd->kind = RHI_CMD_SET_CLIP;
+    cmd->x = x;
+    cmd->y = y;
+    cmd->w = w;
+    cmd->h = h;
+}
+
+static void reset_clip(RhiCmd *cmd)
+{
+    memset(cmd, 0, sizeof(*cmd));
+    cmd->kind = RHI_CMD_RESET_CLIP;
+}
+
+int main(void)
+{
+    Display *display = XOpenDisplay(NULL);
+    if (display == NULL) {
+        printf("window_test: SKIP (no X11 display; DISPLAY unset?)\n");
+        return 0;
+    }
+    int screen = DefaultScreen(display);
+    Window window = XCreateSimpleWindow(display, RootWindow(display, screen),
+                                        0, 0, WIDTH, HEIGHT, 0,
+                                        BlackPixel(display, screen),
+                                        BlackPixel(display, screen));
+    XStoreName(display, window, "bones_rhi window test");
+    XMapWindow(display, window);
+    XFlush(display);
+
+    const size_t arenaSize = 16u * 1024u * 1024u;
+    unsigned char *arena = calloc(1, arenaSize);
+    if (arena == NULL) {
+        printf("window_test: FAIL arena\n");
+        return 1;
+    }
+    if (!bvk_init(WIDTH, HEIGHT, arena, arenaSize)) {
+        printf("window_test: SKIP (Vulkan device not ready)\n");
+        return 0;
+    }
+    BvkNativeWindow native = { (void *)display, (unsigned long)window };
+    if (!bvk_attach_surface(&native, WIDTH, HEIGHT)) {
+        printf("window_test: FAIL attach\n");
+        bvk_shutdown();
+        return 1;
+    }
+    if (!bvk_stream_init(WIDTH, HEIGHT, arena + BVK_DEVICE_ARENA_BYTES,
+                         arenaSize - BVK_DEVICE_ARENA_BYTES)) {
+        printf("window_test: FAIL stream init\n");
+        return 1;
+    }
+    if (!rhi_add_framebuffer(0, WIDTH, HEIGHT)) {
+        printf("window_test: FAIL framebuffer\n");
+        return 1;
+    }
+
+    /* 32x32 atlas: a magenta/cyan checker so sampling and tint are visible. */
+    uint32_t atlas[32 * 32];
+    for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 32; x++)
+            atlas[y * 32 + x] = ((x / 8 + y / 8) & 1)
+                ? 0xFFFF00FFu : 0xFF00FFFFu;
+    if (!rhi_set_texture_slot(0, 32, 32, atlas)) {
+        printf("window_test: FAIL texture slot\n");
+        return 1;
+    }
+
+    unsigned char *readback = malloc((size_t)WIDTH * HEIGHT * 4u);
+    if (readback == NULL) {
+        printf("window_test: FAIL readback buffer\n");
+        return 1;
+    }
+
+    double intervals[FRAMES];
+    int failures = 0;
+    int scissor_checks = 0;
+    int scissor_mismatches = 0;
+    int resize_frame = RESIZE_FRAME;
+
+    double lastPresent = now_ms();
+    for (int frame = 0; frame < FRAMES; frame++) {
+        while (XPending(display) > 0) {
+            XEvent event;
+            XNextEvent(display, &event);
+        }
+        if (frame == resize_frame) {
+            XResizeWindow(display, window, 960, 540);
+            XFlush(display);
+            resize_frame = -1;
+        }
+
+        /* Probe frame: after a clipped frame, a plain full-screen fill must
+         * cover the screen. If the batch scissor leaked, (8,8) stays clear. */
+        int probe = frame > 0 && (frame % CHECK_EVERY) == 1;
+        int clipped = probe ? 0 : ((frame % CHECK_EVERY) == 0);
+
+        RhiCmd cmds[4];
+        int count = 0;
+        uint32_t background = 0x00203040u;
+        if (clipped) {
+            clip_rect(&cmds[count++], 200, 120, 400, 300);
+            fill_rect(&cmds[count++], 0, 0, WIDTH, HEIGHT, 0x00603010u);
+            reset_clip(&cmds[count++]);
+        } else if (probe) {
+            fill_rect(&cmds[count++], 0, 0, WIDTH, HEIGHT,
+                      background + (uint32_t)frame);
+        } else {
+            fill_rect(&cmds[count++], 0, 0, WIDTH, HEIGHT, background);
+            int quadX = (frame * 7) % (WIDTH - 64);
+            int quadY = HEIGHT / 2 + (int)(sin(frame * 0.05) * 120.0);
+            textured_rect(&cmds[count++], 0, quadX, quadY, 64, 64, 32, 32,
+                          0xFFFFFFFFu);
+        }
+
+        bvk_begin_frame(0x000000u);
+        bvk_stream_begin_frame();
+        bvk_stream_submit(cmds, count);
+        int ok = rhi_present(0);
+        if (!ok)
+            failures++;
+
+        if (probe) {
+            scissor_checks++;
+            int outW = 0, outH = 0;
+            if (bvk_read_pixels(readback, &outW, &outH)) {
+                size_t offset = ((size_t)8 * (size_t)outW + 8u) * 4u;
+                unsigned char r = readback[offset];
+                unsigned char g = readback[offset + 1];
+                unsigned char b = readback[offset + 2];
+                uint32_t want = (background + (uint32_t)frame) & 0x00FFFFFFu;
+                if ((uint32_t)r != ((want >> 16) & 0xFF) ||
+                    (uint32_t)g != ((want >> 8) & 0xFF) ||
+                    (uint32_t)b != (want & 0xFF))
+                    scissor_mismatches++;
+            } else {
+                scissor_mismatches++;
+            }
+        }
+
+        double presentAt = now_ms();
+        intervals[frame] = presentAt - lastPresent;
+        lastPresent = presentAt;
+
+        if (frame > 0 && frame % 60 == 0) {
+            RhiStats stats;
+            memset(&stats, 0, sizeof(stats));
+            rhi_stats(&stats);
+            printf("window_test: frame %d submitted=%d drawn=%d dropped=%d "
+                   "textures=%d err=%d\n",
+                   frame, stats.submitted, stats.drawn, stats.dropped,
+                   stats.textures, rhi_last_error());
+        }
+    }
+
+    double sorted[FRAMES];
+    /* Frame 0 has no previous present to measure against. */
+    memcpy(sorted, intervals + 1, sizeof(sorted) - sizeof(double));
+    qsort(sorted, FRAMES - 1, sizeof(double), compare_double);
+    double median = sorted[(FRAMES - 1) / 2];
+    BvkSurfaceStats surface;
+    memset(&surface, 0, sizeof(surface));
+    bvk_surface_stats(&surface);
+    RhiStats stats;
+    memset(&stats, 0, sizeof(stats));
+    rhi_stats(&stats);
+
+    printf("window_test: %d frames, present failures=%d\n", FRAMES, failures);
+    printf("window_test: interval min %.2f ms, median %.2f ms, max %.2f ms "
+           "(median %.1f Hz)\n",
+           sorted[0], median, sorted[FRAMES - 2], 1000.0 / median);
+    printf("window_test: swapchain creates=%d out-of-date=%d suboptimal=%d\n",
+           surface.swapchain_creates, surface.out_of_date, surface.suboptimal);
+    printf("window_test: scissor checks=%d mismatches=%d\n",
+           scissor_checks, scissor_mismatches);
+    printf("window_test: stats submitted=%d drawn=%d dropped=%d textures=%d "
+           "arena=%d err=%d\n",
+           stats.submitted, stats.drawn, stats.dropped, stats.textures,
+           stats.arenaBytes, rhi_last_error());
+
+    int ok = failures == 0 && scissor_mismatches == 0 &&
+             surface.swapchain_creates >= 2;
+    printf("window_test: %s\n", ok ? "ok" : "FAIL");
+    bvk_detach_surface();
+    bvk_shutdown();
+    XDestroyWindow(display, window);
+    XCloseDisplay(display);
+    free(readback);
+    free(arena);
+    return ok ? 0 : 1;
+}

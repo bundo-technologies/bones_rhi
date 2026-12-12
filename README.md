@@ -68,3 +68,24 @@ framebuffer into a FIFO swapchain, rebuilding it on resize.
 SPIR-V 1.6, and this machine's RADV crashes inside `vkCreateGraphicsPipelines`
 on it. `make -C src/vk/shaders embed` uses `vulkan1.2` (SPIR-V 1.5), which every
 Vulkan 1.3 device accepts.
+
+`rhiSetPresentationHz(30)` selects `FIFO_RELAXED` when the driver offers it,
+but relaxed FIFO does **not** halve the present rate: it only lets a late frame
+tear instead of stalling. Hitting 30 Hz is the host's job — present every other
+frame. FIFO (60 Hz) is the default.
+
+Windowed tests, no game code involved:
+
+```
+nimble swaptest     # minimal 120-present demo: resize + 30/60 Hz modes
+nimble windowtest   # 300 frames through the real stream path, with scissor audit
+```
+
+Both print a skip line and exit 0 without `DISPLAY`.
+
+Lifetime rule that bit us once (release-only crash): a `const char *names[]`
+passed to `ppEnabledLayerNames` / `ppEnabledExtensionNames` must live in the
+scope that calls `vkCreateInstance`/`vkCreateDevice`. Declaring the array in an
+inner block and calling the function after the block ends leaves a dangling
+pointer; it survives `-O0` and segfaults inside the loader at `-O2`. Keep those
+arrays at function scope.

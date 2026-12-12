@@ -378,6 +378,10 @@ static struct {
     VkFence presentFences[BVK_FRAMES_IN_FLIGHT];
     uint64_t presentFrame;
     int presentationHz;
+    /* Desktop present diagnostics (reported through bvk_surface_stats). */
+    int swapchainCreates;
+    int surfaceOutOfDate;
+    int surfaceSuboptimal;
 } g;
 
 /* stream.c (UX B) owns the real command counters. The symbol is weak so this
@@ -1824,6 +1828,7 @@ static int bvk_swapchain_create(int width, int height)
         g.swapchainImages[i] = images[i];
         g.swapchainViews[i] = views[i];
     }
+    g.swapchainCreates++;
     {
         char message[160];
         snprintf(message, sizeof(message),
@@ -1900,6 +1905,9 @@ void bvk_detach_surface(void)
     g.nativeDisplay = NULL;
     g.nativeWindow = 0;
     g.presentFrame = 0;
+    g.swapchainCreates = 0;
+    g.surfaceOutOfDate = 0;
+    g.surfaceSuboptimal = 0;
 }
 
 static int bvk_present_swapchain(int framebufferId)
@@ -1921,6 +1929,10 @@ static int bvk_present_swapchain(int framebufferId)
                                               g.imageAvailable[slot],
                                               VK_NULL_HANDLE, &imageIndex);
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR || acquired == VK_SUBOPTIMAL_KHR) {
+        if (acquired == VK_ERROR_OUT_OF_DATE_KHR)
+            g.surfaceOutOfDate++;
+        else
+            g.surfaceSuboptimal++;
         /* Window resized (or the surface geometry changed): rebuild at the
          * framebuffer size and retry once. caps.currentExtent wins inside. */
         if (!bvk_swapchain_create(fb->width, fb->height))
@@ -2033,8 +2045,13 @@ static int bvk_present_swapchain(int framebufferId)
     present.pImageIndices = &imageIndex;
     VkResult presented = vkQueuePresentKHR(g.queue, &present);
     g.presentFrame++;
-    if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR)
+    if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR) {
+        if (presented == VK_ERROR_OUT_OF_DATE_KHR)
+            g.surfaceOutOfDate++;
+        else
+            g.surfaceSuboptimal++;
         return bvk_swapchain_create(fb->width, fb->height);
+    }
     if (presented != VK_SUCCESS) {
         bvk_check(presented, BVK_RE_PRESENT, "vkQueuePresentKHR");
         return 0;
@@ -2161,6 +2178,15 @@ void rhi_stats(void *stats)
      * while rendering continues, so bvk_ready treats overflow as non-fatal. */
     if (dropped > 0 && g.lastError == 0)
         g.lastError = BVK_RE_OVERFLOW;
+}
+
+void bvk_surface_stats(BvkSurfaceStats *out)
+{
+    if (out == NULL)
+        return;
+    out->swapchain_creates = g.swapchainCreates;
+    out->out_of_date = g.surfaceOutOfDate;
+    out->suboptimal = g.surfaceSuboptimal;
 }
 
 int rhi_last_error(void)
