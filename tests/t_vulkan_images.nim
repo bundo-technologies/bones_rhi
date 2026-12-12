@@ -310,21 +310,23 @@ block streamChecks:
     solidQuad(RhiKindSetClip, 8, 8, 16, 16, 0),
     solidQuad(RhiKindFillRect, 8, 8, 4, 4, 0x00778899'u32),
     solidQuad(RhiKindResetClip, 0, 0, 0, 0, 0),
-    # Fully outside the clip would be dropped; this one is inside after reset.
+    # This textured quad is inside the clip after reset.
     quad(RhiKindTexturedQuad, 3, 20, 20, 4, 4,
          texelCentreUv(0, 0, 8, 8, 16, 16), 0x80A0B0C0'u32),
     # Constant alpha participates in the key.
     solidQuad(RhiKindBlendRect, 0, 30, 4, 4, 0x80000000'u32),
     solidQuad(RhiKindBlendRect, 4, 30, 4, 4, 0x40000000'u32),
-    # Empty quad and one outside the clip are dropped.
+    # Culled commands (empty, and fully outside the clip) are processed and
+    # count as drawn; dropped is capacity only.
     solidQuad(RhiKindFillRect, 0, 0, 0, 4, 0x00FFFFFF'u32),
+    solidQuad(RhiKindFillRect, 70, 70, 8, 8, 0x00FFFFFF'u32),
   ]
   let batches = bvkStreamSubmit(addr cmds[0], cint(cmds.len))
   var submitted, drawn, dropped: int32
   bvkStreamCounts(addr submitted, addr drawn, addr dropped)
-  doAssert submitted == 9
+  doAssert submitted == 10
   doAssert drawn + dropped == submitted
-  doAssert dropped == 1
+  doAssert drawn == 10 and dropped == 0
   doAssert batches == 5
   doAssert captured.len == 5
   # 2 fills merged into one batch of 12 vertices.
@@ -446,10 +448,11 @@ block drawContract:
   doAssert bvkStreamInit(64, 64, addr arena[0], csize_t(sizeof(arena))) == 1
   captured.setLen(0)
   bvkStreamSetSink(cast[pointer](captureBatch))
-  bvkStreamBeginFrame()
+  var submitted, drawn, dropped: int32
 
   # The clip applies to the batches that follow it; reset restores the full
   # screen. Batches split on the clip change.
+  bvkStreamBeginFrame()
   var cmds = @[
     solidQuad(RhiKindFillRect, 0, 0, 8, 8, 0x00112233'u32),
     solidQuad(RhiKindSetClip, 4, 4, 8, 8, 0),
@@ -473,14 +476,46 @@ block drawContract:
   doAssert captured.len == 1 and captured[0].hasClip
   doAssert captured[0].clip == [60'i32, 60, 4, 4]
 
-  # Excess commands are dropped, counted and never wrapped.
+  # Culled commands (empty quad, quad fully outside the clip) are processed and
+  # count as drawn; dropped is capacity only.
+  bvkStreamBeginFrame()
+  captured.setLen(0)
+  var culled = @[
+    solidQuad(RhiKindFillRect, 0, 0, 0, 4, 0x00FFFFFF'u32),
+    solidQuad(RhiKindSetClip, 8, 8, 4, 4, 0),
+    solidQuad(RhiKindFillRect, 40, 40, 4, 4, 0x00FFFFFF'u32),
+    solidQuad(RhiKindResetClip, 0, 0, 0, 0, 0)]
+  doAssert rhiDraw(addr culled[0], cint(culled.len)) == culled.len
+  doAssert captured.len == 0
+  bvkStreamCounts(addr submitted, addr drawn, addr dropped)
+  doAssert submitted == 4 and drawn == 4 and dropped == 0
+
+  # Capacity: a ring that holds exactly two quads accepts two of three
+  # commands and reports the third as dropped.
+  var small: array[12, BvkVertex]
+  doAssert bvkStreamInit(64, 64, addr small[0], csize_t(sizeof(small))) == 1
+  bvkStreamSetSink(cast[pointer](captureBatch))
+  bvkStreamBeginFrame()
+  captured.setLen(0)
+  var three = @[
+    solidQuad(RhiKindFillRect, 0, 0, 2, 2, 0x00FF0000'u32),
+    solidQuad(RhiKindFillRect, 2, 0, 2, 2, 0x0000FF00'u32),
+    solidQuad(RhiKindFillRect, 4, 0, 2, 2, 0x000000FF'u32)]
+  doAssert rhiDraw(addr three[0], cint(three.len)) == three.len
+  doAssert captured.len == 1 and captured[0].verts.len == 12
+  bvkStreamCounts(addr submitted, addr drawn, addr dropped)
+  doAssert submitted == 3 and drawn == 2 and dropped == 1
+
+  # Excess commands past RHI_MAX_COMMANDS are dropped, counted and never
+  # wrapped.
+  doAssert bvkStreamInit(64, 64, addr arena[0], csize_t(sizeof(arena))) == 1
+  bvkStreamSetSink(cast[pointer](captureBatch))
   bvkStreamBeginFrame()
   captured.setLen(0)
   var many = newSeq[RhiCmd](MaxCommands + 7)
   for i in 0 ..< many.len:
     many[i] = solidQuad(RhiKindFillRect, 0, 0, 1, 1, 0x00FFFFFF'u32)
   doAssert rhiDraw(addr many[0], cint(many.len)) == MaxCommands
-  var submitted, drawn, dropped: int32
   bvkStreamCounts(addr submitted, addr drawn, addr dropped)
   doAssert submitted == many.len
   doAssert dropped == 7

@@ -13,8 +13,9 @@
  *
  * The clip is the scissor state from rhiSetClip/rhiResetClip, clamped to the
  * output resolution and handed to bvk_draw_batch for each batch (NULL when it
- * covers the whole screen). Quads entirely outside the clip, empty quads and
- * quads that do not fit in the ring are dropped and counted.
+ * covers the whole screen). Empty quads and quads entirely outside the clip
+ * are culled: they count as drawn (the command was processed, the backend
+ * decided not to paint), never as dropped.
  *
  * rhi_draw() is the public entry point. Like the RSX backend it treats the
  * clip as per draw call (the clip starts full every call), truncates a stream
@@ -26,10 +27,10 @@
  * with the RSX build; text is expanded into blend quads, so this backend needs
  * no font atlas.
  *
- * Statistics follow RhiStats: submitted counts every command, drawn counts the
- * commands that produced output (a quad whose batch was emitted, or a clip
- * state change), dropped counts discarded commands, so drawn + dropped ==
- * submitted.
+ * Statistics follow RhiStats: submitted counts every command; drawn counts
+ * every command the stream processed (including culled quads and clip state
+ * changes); dropped is capacity only, i.e. the ring running out of vertices or
+ * the RHI_MAX_COMMANDS truncation in rhi_draw. So drawn + dropped == submitted.
  *
  * Arena protocol (decided with the device lane): the device reserves the HEAD
  * of the host arena with its documented BVK_DEVICE_ARENA_BYTES constant, and
@@ -132,7 +133,9 @@ static void emit_quad(const RhiCmd *c, uint32_t kind, int slot,
     int32_t u0, v0, u1, v1;
 
     if (c->w <= 0 || c->h <= 0) {
-        g_stream.dropped++;
+        /* Culled, not dropped: the command was processed and the backend
+         * chose not to paint it, matching the RSX/null accounting. */
+        g_stream.drawn++;
         return;
     }
     x0 = c->x;
@@ -144,7 +147,7 @@ static void emit_quad(const RhiCmd *c, uint32_t kind, int slot,
     if (g_stream.clipW <= 0 || g_stream.clipH <= 0 ||
         x1 <= g_stream.clipX || x0 >= g_stream.clipX + g_stream.clipW ||
         y1 <= g_stream.clipY || y0 >= g_stream.clipY + g_stream.clipH) {
-        g_stream.dropped++;
+        g_stream.drawn++;
         return;
     }
     if (g_stream.vertCount + 6 > g_stream.vertCapacity) {
@@ -277,9 +280,10 @@ int bvk_stream_submit(const RhiCmd *cmds, int count) {
             g_stream.drawn++;
             break;
         default:
-            /* Unknown kind: the contract says the stream never carries one;
-             * count it as dropped instead of painting garbage. */
-            g_stream.dropped++;
+            /* Unknown kind: the contract says the stream never carries one.
+             * It is processed and ignored (drawn), never painted; dropped is
+             * reserved for capacity, like the RSX and null backends. */
+            g_stream.drawn++;
             break;
         }
     }

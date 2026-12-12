@@ -91,6 +91,9 @@ rhiShutdown()
 - 30 Hz presents every second vblank; the simulation stays at 60 Hz.
 - `rhiDraw` returns the number of commands accepted; excess commands are
   dropped (the stream is truncated, never wrapped).
+- `dropped` counts capacity rejections only (the `rhiDraw` truncation above and
+  a backend vertex ring running out). Commands culled by geometry or by the
+  clip were processed, so they count as `drawn`, never as `dropped`.
 
 ## 6. Diagnostics
 
