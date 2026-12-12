@@ -101,6 +101,24 @@ proc sampleNearest*(tex: Texture, u, v: int32): uint32 =
   let ty = clamp(int((int64(v) * int64(tex.height)) div 65536), 0, tex.height - 1)
   tex.pixels[ty * tex.width + tx]
 
+proc sampleNearestF*(tex: Texture, u, v: float64): uint32 =
+  ## Nearest sample for an interpolated (fractional) 16.16 UV.
+  ##
+  ## The backends convert u/65536 to float and let the rasterizer interpolate,
+  ## so snapping the interpolated value to int32 before the texel divide is
+  ## wrong: whenever the true coordinate sits within one fixed-point unit of a
+  ## texel boundary, truncation samples the previous texel while the GPU samples
+  ## the next one. `sampleNearest` above is kept for callers that only hold an
+  ## integer UV.
+  ##
+  ## An exact boundary (u * width / 65536 integral) is an implementation-defined
+  ## NEAREST tie; this oracle resolves it to the upper texel. Tests must not
+  ## depend on tie pixels.
+  if tex.width <= 0 or tex.height <= 0: return 0
+  let tx = clamp(int(u * float64(tex.width) / 65536.0), 0, tex.width - 1)
+  let ty = clamp(int(v * float64(tex.height) / 65536.0), 0, tex.height - 1)
+  tex.pixels[ty * tex.width + tx]
+
 proc rasterize*(cmds: openArray[RhiCmd], textures: openArray[Texture],
                 width, height: int,
                 clear = 0xFF000000'u32): Framebuffer =
@@ -134,9 +152,9 @@ proc rasterize*(cmds: openArray[RhiCmd], textures: openArray[Texture],
       forPixels(c):
         let t = (float64(px - c.x) + 0.5) / float64(c.w)
         let s = (float64(py - c.y) + 0.5) / float64(c.h)
-        let u = int32(float64(c.u0) + float64(c.u1 - c.u0) * t)
-        let v = int32(float64(c.v0) + float64(c.v1 - c.v0) * s)
-        let texel = mulRgb(tex.sampleNearest(u, v), c.color)
+        let u = float64(c.u0) + float64(c.u1 - c.u0) * t
+        let v = float64(c.v0) + float64(c.v1 - c.v0) * s
+        let texel = mulRgb(tex.sampleNearestF(u, v), c.color)
         result[px, py] = blendSrcOver(result[px, py], texel)
     of RhiKindBlendRect:
       let alpha = channel(c.color, 24)
@@ -148,9 +166,9 @@ proc rasterize*(cmds: openArray[RhiCmd], textures: openArray[Texture],
       forPixels(c):
         let t = (float64(px - c.x) + 0.5) / float64(c.w)
         let s = (float64(py - c.y) + 0.5) / float64(c.h)
-        let u = int32(float64(c.u0) + float64(c.u1 - c.u0) * t)
-        let v = int32(float64(c.v0) + float64(c.v1 - c.v0) * s)
-        let texel = tex.sampleNearest(u, v)
+        let u = float64(c.u0) + float64(c.u1 - c.u0) * t
+        let v = float64(c.v0) + float64(c.v1 - c.v0) * s
+        let texel = tex.sampleNearestF(u, v)
         if channel(texel, 24) < 128: continue # cutout
         # RSX texui.fcg: oColor = texel * color (RGBA), then src-alpha blend.
         let src = pack(channel(texel, 24) * channel(c.color, 24) div 255,
