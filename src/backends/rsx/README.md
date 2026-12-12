@@ -71,3 +71,19 @@ arenaBytes).
 
 RPCS3: Farm/Town/FarmHouse boot, title screen, HUD, menus, 60 FPS, and the
 boot log must show no `present slow` or dropped commands.
+
+## Building the backend
+
+`make -f Makefile.ps3` compiles both translation units with the PPU gcc and
+`-Wall -Wextra -Werror`; `make -f Makefile.ps3 symbols` prints the exported
+`bones_rhi_*` entry points (the 21 in the ABI above). `PS3DEV` defaults to
+`../../sources/ps3dev` and can be overridden.
+
+## ABI notes
+
+- `RhiStats` mirrors Nim's five `int` fields; on ppc64 that is 8 bytes each,
+  so `sizeof(RhiStats) == 40`. The header asserts it at compile time.
+- Texture upload rejects widths whose `width * 4` pitch is not 64-byte
+  aligned (`width % 16 != 0`) and reports `reTexture`.
+- `bones_rhi_draw` returns the number of commands accepted; commands past the
+  8192 limit are dropped and reported through `dropped`/`reOverflow`.
