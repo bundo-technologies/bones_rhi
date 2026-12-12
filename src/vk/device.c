@@ -342,6 +342,17 @@ static struct {
     int batchCount;
 } g;
 
+/* stream.c (UX B) owns the real command counters. The symbol is weak so this
+ * translation unit still links on its own (self-test, swapchain demo), and the
+ * statistics fall back to zero when the stream is not linked in. */
+#if defined(__GNUC__) || defined(__clang__)
+#define BVK_WEAK __attribute__((weak))
+#else
+#define BVK_WEAK
+#endif
+extern void bvk_stream_counts(int32_t *submitted, int32_t *drawn,
+                              int32_t *dropped) BVK_WEAK;
+
 static void bvk_log(const char *message)
 {
     fprintf(stderr, "[bvk] %s\n", message);
@@ -1033,7 +1044,10 @@ void bvk_shutdown(void)
 
 int bvk_ready(void)
 {
-    return g.ready && g.lastError == 0;
+    /* Overflow is reported through rhi_stats/rhi_last_error but must not stop
+     * drawing (docs/RHI_CONTRACT.md section 6). */
+    return g.ready &&
+           (g.lastError == 0 || g.lastError == BVK_RE_OVERFLOW);
 }
 
 static int bvk_one_time_submit(VkCommandBuffer command)
@@ -1525,17 +1539,29 @@ void rhi_clear_texture_slot(int slot)
 void rhi_stats(void *stats)
 {
     int32_t *values = (int32_t *)stats;
+    int32_t submitted = 0;
+    int32_t drawn = 0;
+    int32_t dropped = 0;
     if (values == NULL)
         return;
-    values[0] = (int32_t)g.submitted;
-    values[1] = (int32_t)g.submitted;
-    values[2] = 0;
+    /* rhi_stats used to report the frame count as both submitted and drawn,
+     * which made any "drawn == submitted" gate pass by construction. The
+     * stream translates every command and counts what it emitted, so ask it. */
+    if (bvk_stream_counts != NULL)
+        bvk_stream_counts(&submitted, &drawn, &dropped);
+    values[0] = submitted;
+    values[1] = drawn;
+    values[2] = dropped;
     int textures = 0;
     for (int i = 0; i < 15; i++)
         if (g.textures[i].image != VK_NULL_HANDLE)
             textures++;
     values[3] = textures;
     values[4] = (int32_t)g.arena.used;
+    /* Contract section 6: dropped commands stay observable through reOverflow
+     * while rendering continues, so bvk_ready treats overflow as non-fatal. */
+    if (dropped > 0 && g.lastError == 0)
+        g.lastError = BVK_RE_OVERFLOW;
 }
 
 int rhi_last_error(void)
