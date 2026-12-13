@@ -22,6 +22,25 @@ typedef struct rhi_fb {
   uint32_t offset;
 } rhi_fb;
 
+/* FIFO rewind diagnostics (core.c). The counters are cheap to read and are
+ * NOT part of RhiStats (whose 5 x int32 layout is ABI). rhi_log_line, declared
+ * weak by the backend, lets the game route rewind lines into its boot log. */
+typedef struct rhi_rsx_rewind_debug {
+  uint32_t laps;           /* completed rewinds */
+  uint32_t timeouts;       /* waits that exceeded the 100 ms timeout */
+  uint32_t aborted_frames; /* begin_frame calls that returned 0 on timeout */
+  uint32_t last_lap_start; /* FIFO offset where the recycled lap began */
+  uint32_t last_get;
+  uint32_t last_put;
+  uint32_t last_label;      /* label value the RSX should acknowledge */
+  uint32_t last_label_seen; /* label value observed when the wait ended */
+  uint32_t last_wait_us;    /* time spent in the waits of that lap */
+} RhiRsxRewindDebug;
+
+void rhi_rsx_debug(RhiRsxRewindDebug *out);
+uint32_t rhi_rsx_rewind_laps(void);
+uint32_t rhi_rsx_rewind_timeouts(void);
+
 /* Compile-time ABI guards. */
 typedef char rhi_cmd_size_must_be_40[(sizeof(RhiCmd) == 40) ? 1 : -1];
 typedef char rhi_stats_size_must_be_20[(sizeof(RhiStats) == 20) ? 1 : -1];

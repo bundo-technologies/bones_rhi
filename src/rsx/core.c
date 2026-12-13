@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/systime.h>
 #include <sysutil/video.h>
 #include <rsx/gcm_sys.h>
 #include <rsx/mm.h>
@@ -107,8 +108,23 @@ static void wait_rsx_idle(gcmContextData *context)
  * runs off the end of the buffer on the first full lap. Avoid handing the
  * buffer back to that callback: when the current lap approaches the end of
  * the buffer, jump to a fixed label slot and wait for the RSX to acknowledge
- * it. Normal frames keep writing linearly, so the rewind costs one sync per
- * lap instead of one per frame. */
+ * it. Normal frames keep writing linearly, so the rewinds cost one sync per
+ * lap instead of one per frame.
+ *
+ * Instrumentation (hardware freeze): both waits used to spin forever, and the
+ * console freeze looked exactly like that from outside (a frame that never
+ * finishes, constant heap, no present). Each wait now gives up after
+ * RHI_REWIND_TIMEOUT_US and reports through rhi_log_line, a weak hook the game
+ * can define to route the line into sdv-boot.log; without the symbol the
+ * backend still links and the counters stay readable through rhi_rsx_debug.
+ *
+ * Exit policy per wait, chosen for safety over liveness:
+ *  - wait for get == put (RSX still reading the previous lap): ABORT the frame
+ *    (return 0). Reusing the buffer start would overwrite commands the RSX has
+ *    not consumed, and the game keeps the FIFO bounded by not writing more.
+ *  - wait for the label (the jump is already published and put advanced past
+ *    it): COMPLETE the rewind. Aborting would leave the writer after a jump
+ *    the RSX will never read, which is worse than writing to the new head. */
 #define RHI_FIFO_LABEL_OFFSET 0x1000u
 #define RHI_FIFO_HEAD_WORDS 16384u
 #define RHI_FIFO_RESERVE (256u * 1024u)
@@ -116,6 +132,50 @@ static void wait_rsx_idle(gcmContextData *context)
   (RHI_FIFO_LABEL_OFFSET + 4u * 4u + RHI_FIFO_HEAD_WORDS * 4u)
 
 static u32 g_rewind_label;
+static u32 g_lap_start_offset = RHI_FIFO_START_OFFSET;
+
+#define RHI_REWIND_TIMEOUT_US (100u * 1000u)
+
+/* Weak: the game provides the definition (sdv_log -> sdv-boot.log). */
+__attribute__((weak)) void rhi_log_line(const char *line);
+
+static RhiRsxRewindDebug g_rewind;
+
+void rhi_rsx_debug(RhiRsxRewindDebug *out)
+{
+  if (out != NULL)
+    *out = g_rewind;
+}
+
+u32 rhi_rsx_rewind_laps(void)
+{
+  return g_rewind.laps;
+}
+
+u32 rhi_rsx_rewind_timeouts(void)
+{
+  return g_rewind.timeouts;
+}
+
+static void rewind_log(const char *line)
+{
+  if (rhi_log_line != NULL)
+    rhi_log_line(line);
+}
+
+/* One line with everything needed to tell the two waits apart. */
+static void rewind_report(const char *stage, u32 lap_start, u32 get, u32 put,
+                          u32 label, u32 label_seen, u32 wait_us, int timed_out)
+{
+  char line[192];
+  snprintf(line, sizeof(line),
+           "[rsx] rewind %s%s lap=%u start=0x%x get=0x%x put=0x%x "
+           "label=%u seen=%u wait=%uus",
+           stage, timed_out ? " TIMEOUT" : "",
+           g_rewind.laps + 1u, lap_start, get, put, label, label_seen,
+           wait_us);
+  rewind_log(line);
+}
 
 int rhi_begin_frame(void)
 {
@@ -124,6 +184,7 @@ int rhi_begin_frame(void)
   u32 *tail;
   u32 off = 0;
   u32 label;
+  s64 lap_start_time;
 
   if (g_ctx == NULL || g_io_base == NULL)
     return 0;
@@ -142,11 +203,33 @@ int rhi_begin_frame(void)
 
   ctrl = gcmGetControlRegister();
   label_addr = (volatile u32 *)gcmGetLabelAddress(GCM_LABEL_INDEX);
+  lap_start_time = sysGetSystemTime();
 
   /* Everything from the previous lap must be consumed before the start of
-   * the buffer is reused. */
-  while (ctrl->get != ctrl->put)
-    usleep(30);
+   * the buffer is reused. A timeout aborts the frame instead of overwriting
+   * commands the RSX has not read yet. */
+  {
+    s64 wait_start = sysGetSystemTime();
+    while (ctrl->get != ctrl->put) {
+      if (sysGetSystemTime() - wait_start >=
+          (s64)RHI_REWIND_TIMEOUT_US) {
+        u32 wait_us = (u32)(sysGetSystemTime() - wait_start);
+        g_rewind.timeouts++;
+        g_rewind.aborted_frames++;
+        g_rewind.last_lap_start = g_lap_start_offset;
+        g_rewind.last_get = ctrl->get;
+        g_rewind.last_put = ctrl->put;
+        g_rewind.last_label = 0;
+        g_rewind.last_label_seen = *label_addr;
+        g_rewind.last_wait_us = wait_us;
+        rewind_report("drain", g_lap_start_offset, ctrl->get, ctrl->put,
+                      0, *label_addr, wait_us, 1);
+        g_last_error = RHI_PRESENT;
+        return 0;
+      }
+      usleep(30);
+    }
+  }
 
   /* Write the acknowledgement label and a NOP head at the jump target. The
    * RSX is parked at the previous tail, so this slot is already consumed and
@@ -165,15 +248,47 @@ int rhi_begin_frame(void)
   gcmAddressToOffset(g_ctx->current, &off);
   ctrl->put = off;
 
-  /* The RSX must follow the jump before the buffer is handed to the frame. */
-  while (*label_addr != label)
-    usleep(30);
+  /* The RSX must follow the jump before the buffer is handed to the frame.
+   * The jump is already published, so a timeout completes the rewind (see the
+   * exit policy above) but is still logged and counted. */
+  {
+    s64 wait_start = sysGetSystemTime();
+    while (*label_addr != label) {
+      if (sysGetSystemTime() - wait_start >=
+          (s64)RHI_REWIND_TIMEOUT_US) {
+        u32 wait_us = (u32)(sysGetSystemTime() - wait_start);
+        g_rewind.timeouts++;
+        g_rewind.last_lap_start = g_lap_start_offset;
+        g_rewind.last_get = ctrl->get;
+        g_rewind.last_put = ctrl->put;
+        g_rewind.last_label = label;
+        g_rewind.last_label_seen = *label_addr;
+        g_rewind.last_wait_us = wait_us;
+        rewind_report("label", g_lap_start_offset, ctrl->get, ctrl->put,
+                      label, *label_addr, wait_us, 1);
+        break;
+      }
+      usleep(30);
+    }
+  }
 
   g_ctx->begin = (u32 *)((u8 *)g_io_base + RHI_FIFO_LABEL_OFFSET);
   g_ctx->current = (u32 *)((u8 *)g_io_base + RHI_FIFO_START_OFFSET);
   g_ctx->end = (u32 *)((u8 *)g_io_base + g_cb_size - 4);
   gcmAddressToOffset(g_ctx->current, &off);
   ctrl->put = off;
+
+  /* Normal lap: one line with the same fields as a timeout, for comparison. */
+  g_rewind.laps++;
+  g_rewind.last_lap_start = g_lap_start_offset;
+  g_rewind.last_get = ctrl->get;
+  g_rewind.last_put = ctrl->put;
+  g_rewind.last_label = label;
+  g_rewind.last_label_seen = *label_addr;
+  g_rewind.last_wait_us = (u32)(sysGetSystemTime() - lap_start_time);
+  rewind_report("done", g_lap_start_offset, ctrl->get, ctrl->put, label,
+                *label_addr, g_rewind.last_wait_us, 0);
+  g_lap_start_offset = RHI_FIFO_START_OFFSET;
   return 1;
 }
 
