@@ -32,8 +32,8 @@ typedef struct rhi_rsx_rewind_debug {
   uint32_t last_lap_start; /* legacy: same value as last_begin_off */
   uint32_t last_get;
   uint32_t last_put;
-  uint32_t last_label;      /* label value the RSX should acknowledge */
-  uint32_t last_label_seen; /* label value observed when the wait ended */
+  uint32_t last_label;      /* backend label written with the head */
+  uint32_t last_label_seen; /* observed label; best effort, NOT a success test */
   uint32_t last_wait_us;    /* time spent in the waits of that lap */
   uint32_t flip_timeouts;   /* wait_flip() waits past the timeout */
   uint32_t last_flip_status; /* gcmGetFlipStatus() at the last timeout */

@@ -163,18 +163,28 @@ static void rewind_log(const char *line)
     rhi_log_line(line);
 }
 
-/* One line with everything needed to tell the waits apart. */
+/* One line with everything needed to tell the waits apart. label/seen are
+ * only printed on a timeout: the protocol waits on GET, and on a normal lap
+ * the backend label may legitimately lag by one (it is written by the RSX
+ * when it consumes the head), so showing it next to a success would send a
+ * reader chasing a label bug that is not a success condition. */
 static void rewind_report(const char *stage, u32 tail, u32 begin_off, u32 get,
                           u32 put, u32 label, u32 label_seen, u32 wait_us,
                           int timed_out)
 {
   char line[224];
+  char label_detail[48] = "";
+  const char *detail = "";
+  if (timed_out) {
+    snprintf(label_detail, sizeof(label_detail), "label=%u seen=%u ",
+             label, label_seen);
+    detail = label_detail;
+  }
   snprintf(line, sizeof(line),
            "[rsx] rewind %s%s lap=%u tail=0x%x begin=0x%x get=0x%x put=0x%x "
-           "label=%u seen=%u wait=%uus",
+           "%swait=%uus",
            stage, timed_out ? " TIMEOUT" : "",
-           g_rewind.laps + 1u, tail, begin_off, get, put, label, label_seen,
-           wait_us);
+           g_rewind.laps + 1u, tail, begin_off, get, put, detail, wait_us);
   rewind_log(line);
 }
 
