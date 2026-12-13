@@ -722,9 +722,26 @@ void rhi_clear(uint32_t rgb)
                             GCM_CLEAR_A | GCM_CLEAR_S | GCM_CLEAR_Z);
 }
 
+/* Wait for the previous flip to latch. Same policy as the rewind waits
+ * (100 ms, reported through rhi_log_line), but here the exit is "log and
+ * follow the normal path": if the flip really never completed, gcmSetFlip
+ * reports the failure downstream (rhi_present returns 0) instead of hanging
+ * here, and the next frame repeats the timeout line with the real status. */
 static void wait_flip(void)
 {
+  s64 wait_start = sysGetSystemTime();
   while (gcmGetFlipStatus() != 0) {
+    if (sysGetSystemTime() - wait_start >= (s64)RHI_REWIND_TIMEOUT_US) {
+      u32 wait_us = (u32)(sysGetSystemTime() - wait_start);
+      char line[96];
+      g_rewind.flip_timeouts++;
+      g_rewind.last_flip_status = gcmGetFlipStatus();
+      g_rewind.last_flip_wait_us = wait_us;
+      snprintf(line, sizeof(line), "[rsx] flip TIMEOUT status=%u wait=%uus",
+               g_rewind.last_flip_status, wait_us);
+      rewind_log(line);
+      break;
+    }
     usleep(200);
   }
   gcmResetFlipStatus();

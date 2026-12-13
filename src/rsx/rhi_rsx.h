@@ -35,6 +35,9 @@ typedef struct rhi_rsx_rewind_debug {
   uint32_t last_label;      /* label value the RSX should acknowledge */
   uint32_t last_label_seen; /* label value observed when the wait ended */
   uint32_t last_wait_us;    /* time spent in the waits of that lap */
+  uint32_t flip_timeouts;   /* wait_flip() waits past the timeout */
+  uint32_t last_flip_status; /* gcmGetFlipStatus() at the last timeout */
+  uint32_t last_flip_wait_us; /* how long that wait ran */
 } RhiRsxRewindDebug;
 
 void rhi_rsx_debug(RhiRsxRewindDebug *out);
