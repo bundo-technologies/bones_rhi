@@ -29,7 +29,7 @@ typedef struct rhi_rsx_rewind_debug {
   uint32_t laps;           /* completed rewinds */
   uint32_t timeouts;       /* waits that exceeded the 100 ms timeout */
   uint32_t aborted_frames; /* begin_frame calls that returned 0 on timeout */
-  uint32_t last_lap_start; /* FIFO offset where the recycled lap began */
+  uint32_t last_lap_start; /* legacy: same value as last_begin_off */
   uint32_t last_get;
   uint32_t last_put;
   uint32_t last_label;      /* label value the RSX should acknowledge */
@@ -38,6 +38,8 @@ typedef struct rhi_rsx_rewind_debug {
   uint32_t flip_timeouts;   /* wait_flip() waits past the timeout */
   uint32_t last_flip_status; /* gcmGetFlipStatus() at the last timeout */
   uint32_t last_flip_wait_us; /* how long that wait ran */
+  uint32_t last_tail;       /* IO offset of the JUMP the rewind wrote */
+  uint32_t last_begin_off;  /* IO offset of the jump target */
 } RhiRsxRewindDebug;
 
 void rhi_rsx_debug(RhiRsxRewindDebug *out);
