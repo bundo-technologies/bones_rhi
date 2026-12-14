@@ -124,6 +124,15 @@ int main(void)
         printf("window_test: FAIL arena\n");
         return 1;
     }
+    /* Host-declared instance extensions are additive and deduplicated: these
+     * two are already enabled by the backend itself. */
+    {
+        const char *extra[] = { "VK_KHR_surface", "VK_KHR_wayland_surface" };
+        if (!bvk_set_instance_extensions(extra, 2)) {
+            printf("window_test: FAIL set_instance_extensions\n");
+            return 1;
+        }
+    }
     if (!bvk_init(WIDTH, HEIGHT, arena, arenaSize)) {
         printf("window_test: SKIP (Vulkan device not ready)\n");
         return 0;

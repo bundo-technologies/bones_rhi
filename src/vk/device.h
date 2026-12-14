@@ -51,6 +51,13 @@ void bvk_detach_surface(void);
  * host criar a superfície externa. Não é uma posse transferida. */
 uint64_t bvk_vk_instance(void);
 
+/* Extensões de instância pedidas pelo host (ex.: as que
+ * SDL_Vulkan_GetInstanceExtensions retorna), ADITIVAS às que o backend já
+ * habilita. Chamar ANTES de bvk_init: a instância é criada dentro dele.
+ * Nomes que o loader não oferece são ignorados com log em stderr.
+ * VK_KHR_surface/wayland/xlib já entram sozinhas quando disponíveis. */
+int  bvk_set_instance_extensions(const char *const *names, int count);
+
 /* Contadores do caminho de apresentação, para a ferramenta de janela e para
  * diagnosticar recriações: quantas swapchains foram criadas e quantas vezes o
  * acquire/present respondeu out-of-date ou suboptimal. Zera no attach. */

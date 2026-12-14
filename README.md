@@ -70,7 +70,11 @@ framebuffer into a FIFO swapchain, rebuilding it on resize.
 The surface can also be created outside the backend, e.g. by SDL3:
 `bvk_attach_vk_surface(surface, width, height)` takes a `VkSurfaceKHR` as a
 `uint64_t` (the instance comes from `bvk_vk_instance()`), so the backend never
-learns which window system is in use. **Ownership: an external surface is
+learns which window system is in use. The instance enables
+`VK_KHR_wayland_surface` as well as `VK_KHR_xlib_surface` whenever the loader
+offers them, and a host can add its own instance extensions before init with
+`bvk_set_instance_extensions(names, count)` (`rhiSetInstanceExtensions` in
+Nim) - for example the list from `SDL_Vulkan_GetInstanceExtensions`. **Ownership: an external surface is
 destroyed by whoever created it**, after `bvk_detach_surface()`; only the X11
 surface created by `bvk_attach_surface` belongs to the backend.
 

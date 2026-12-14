@@ -56,6 +56,8 @@ proc cBvkAttachVkSurface(surface: uint64, width, height: cint): cint
   {.importc: "bvk_attach_vk_surface", cdecl.}
 proc cBvkDetachSurface() {.importc: "bvk_detach_surface", cdecl.}
 proc cBvkInstance(): uint64 {.importc: "bvk_vk_instance", cdecl.}
+proc cBvkSetInstanceExtensions(names: cstringArray, count: cint): cint
+  {.importc: "bvk_set_instance_extensions", cdecl.}
 
 proc cRhiStats(stats: ptr RhiStats)
   {.importc: "rhi_stats", cdecl.}
@@ -118,6 +120,18 @@ proc rhiAttachVkSurface*(surface: uint64, width, height: int): bool =
   ## does, after rhiDetachSurface. The VkInstance to create it comes from
   ## rhiVkInstance.
   cBvkAttachVkSurface(surface, cint(width), cint(height)) != 0
+
+proc rhiSetInstanceExtensions*(names: openArray[string]): bool =
+  ## Declares extra Vulkan instance extensions, additive to the backend's own.
+  ## Call BEFORE rhiInit: the instance is created inside it. Typical use is the
+  ## list from SDL_Vulkan_GetInstanceExtensions. Names the loader does not
+  ## offer are ignored with a log.
+  var cnames = newSeq[cstring](names.len)
+  for i in 0 ..< names.len:
+    cnames[i] = names[i].cstring
+  cBvkSetInstanceExtensions(
+    (if cnames.len > 0: cast[cstringArray](addr cnames[0]) else: nil),
+    cint(cnames.len)) != 0
 
 proc rhiVkInstance*(): uint64 =
   ## Current VkInstance as uint64 (0 before init / after shutdown), for hosts

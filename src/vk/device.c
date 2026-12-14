@@ -74,6 +74,14 @@
 #define BVK_MAX_BATCHES 2048
 #define BVK_MAX_DIM 4096
 #define BVK_MAX_SWAPCHAIN_IMAGES 8
+#define BVK_MAX_INSTANCE_EXTENSIONS 8
+#define BVK_INSTANCE_EXTENSION_NAME_MAX 64
+/* Enabling VK_KHR_wayland_surface does not need wayland-client.h: the backend
+ * never creates that surface (the host does), it only enables the extension
+ * so SDL_Vulkan_CreateSurface can. */
+#ifndef VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME
+#define VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME "VK_KHR_wayland_surface"
+#endif
 
 /* rhi_error values (bindings/rhi.h). */
 #define BVK_RE_INIT 1
@@ -364,6 +372,11 @@ static struct {
 
     BvkBatch *batches;
     int batchCount;
+
+    /* Extra instance extensions requested by the host before bvk_init. */
+    char extraInstanceExtensions[BVK_MAX_INSTANCE_EXTENSIONS]
+                                 [BVK_INSTANCE_EXTENSION_NAME_MAX];
+    int extraInstanceExtensionCount;
 
     /* Desktop present path. All zero until a surface is attached. */
     int desktopSurface;          /* instance has VK_KHR_surface */
@@ -748,6 +761,31 @@ static int bvk_wait_timeline(uint64_t value)
     return bvk_check(result, BVK_RE_PRESENT, "vkWaitSemaphores");
 }
 
+int bvk_set_instance_extensions(const char *const *names, int count)
+{
+    if (g.ready)
+        return bvk_fail(BVK_RE_INIT,
+                        "bvk_set_instance_extensions must be called before bvk_init");
+    if (names == NULL || count < 0)
+        return bvk_fail(BVK_RE_INIT, "invalid instance extension list");
+    if (count > BVK_MAX_INSTANCE_EXTENSIONS)
+        count = BVK_MAX_INSTANCE_EXTENSIONS;
+    g.extraInstanceExtensionCount = 0;
+    for (int i = 0; i < count; i++) {
+        const char *name = names[i];
+        if (name == NULL || name[0] == '\0')
+            continue;
+        if (strlen(name) >= BVK_INSTANCE_EXTENSION_NAME_MAX) {
+            bvk_log("instance extension name too long; ignored");
+            continue;
+        }
+        snprintf(g.extraInstanceExtensions[g.extraInstanceExtensionCount],
+                 BVK_INSTANCE_EXTENSION_NAME_MAX, "%s", name);
+        g.extraInstanceExtensionCount++;
+    }
+    return 1;
+}
+
 int bvk_init(int width, int height, void *arena, size_t arena_size)
 {
     if (g.ready)
@@ -764,7 +802,7 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
     g.height = height;
     /* The arrays behind ppEnabledExtensionNames must outlive the
      * vkCreateInstance/vkCreateDevice calls, so they live at function scope. */
-    const char *instanceExtensions[2];
+    const char *instanceExtensions[2 + BVK_MAX_INSTANCE_EXTENSIONS];
     uint32_t instanceExtensionCount = 0;
     const char *deviceExtensions[1];
     uint32_t deviceExtensionCount = 0;
@@ -806,6 +844,7 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
                 vkEnumerateInstanceExtensionProperties(NULL, &available,
                                                        properties) == VK_SUCCESS) {
                 int surface = 0;
+                int wayland = 0;
 #ifdef VK_USE_PLATFORM_XLIB_KHR
                 int xlib = 0;
 #endif
@@ -813,6 +852,9 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
                     if (strcmp(properties[i].extensionName,
                                VK_KHR_SURFACE_EXTENSION_NAME) == 0)
                         surface = 1;
+                    if (strcmp(properties[i].extensionName,
+                               VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME) == 0)
+                        wayland = 1;
 #ifdef VK_USE_PLATFORM_XLIB_KHR
                     if (strcmp(properties[i].extensionName,
                                VK_KHR_XLIB_SURFACE_EXTENSION_NAME) == 0)
@@ -830,6 +872,40 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
                         g.xlibSurface = 1;
                     }
 #endif
+                    /* SDL creates a Wayland surface when the video driver is
+                     * Wayland; the extension must be enabled here even though
+                     * the backend never creates one itself. */
+                    if (wayland) {
+                        instanceExtensions[instanceExtensionCount++] =
+                            VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
+                    } else {
+                        bvk_log("loader has no VK_KHR_wayland_surface; X11 only");
+                    }
+                }
+                /* Host-requested extensions, additive to the ones above. A
+                 * name the loader does not offer is ignored with a log. */
+                for (int extra = 0; extra < g.extraInstanceExtensionCount;
+                     extra++) {
+                    const char *name = g.extraInstanceExtensions[extra];
+                    int already = 0;
+                    int offered = 0;
+                    for (uint32_t i = 0; i < instanceExtensionCount; i++)
+                        if (strcmp(instanceExtensions[i], name) == 0)
+                            already = 1;
+                    for (uint32_t i = 0; i < available; i++)
+                        if (strcmp(properties[i].extensionName, name) == 0)
+                            offered = 1;
+                    if (already)
+                        continue;
+                    if (offered) {
+                        instanceExtensions[instanceExtensionCount++] = name;
+                    } else {
+                        char message[160];
+                        snprintf(message, sizeof(message),
+                                 "ignoring unsupported instance extension %s",
+                                 name);
+                        bvk_log(message);
+                    }
                 }
             }
             free(properties);
