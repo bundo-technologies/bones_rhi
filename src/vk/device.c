@@ -2074,6 +2074,11 @@ int bvk_present_capture(int framebufferId, void *dst, int *outWidth,
     return ok && g.captured;
 }
 
+int bvk_swapchain_format(void)
+{
+    return g.swapchain != VK_NULL_HANDLE ? (int)g.swapchainFormat : -1;
+}
+
 uint64_t bvk_vk_instance(void)
 {
     return (uint64_t)(uintptr_t)g.instance;

@@ -54,6 +54,10 @@ void bvk_detach_surface(void);
 int  bvk_present_capture(int framebufferId, void *dst, int *outWidth,
                          int *outHeight);
 
+/* VkFormat da swapchain como int (-1 sem superfície), para o host interpretar
+ * os bytes da captura (B8G8R8A8 vs R8G8B8A8). */
+int  bvk_swapchain_format(void);
+
 /* VkInstance atual como uint64 (0 antes do init ou após o shutdown), para o
  * host criar a superfície externa. Não é uma posse transferida. */
 uint64_t bvk_vk_instance(void);
