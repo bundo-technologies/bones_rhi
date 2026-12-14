@@ -15,11 +15,12 @@
 #include "tex_fpo.h"
 #include "texui_fpo.h"
 
-#define RHI_MAX_CMDS 8192
+/* One owner: bindings/rhi.h (included through rhi_rsx.h). */
+#define RHI_MAX_CMDS RHI_MAX_COMMANDS
 #define RHI_MAX_VERTS (RHI_MAX_CMDS * 4)
 #define RHI_FILL_FLOATS 7
-#define RHI_MAX_BLEND_QUADS 8192
-#define RHI_MAX_TEX_QUADS 8192
+#define RHI_MAX_BLEND_QUADS RHI_MAX_CMDS
+#define RHI_MAX_TEX_QUADS RHI_MAX_CMDS
 #define RHI_TEX_FLOATS 9
 
 #define GCM_LABEL_INDEX 255
