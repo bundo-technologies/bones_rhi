@@ -11,8 +11,20 @@
 ##
 ## Coverage: a fill-only sky gradient, four textured atlas quads (one tinted),
 ## a constant-alpha quad, a cutout quad, a scissor clipping a quad, SpriteFont
-## text through rhiTextFont with a synthetic font, and the shared src/ui.c
-## generators (fill + blend + baked-font text) driven through rhi_draw.
+## text through rhiTextFont with a synthetic font, the shared src/ui.c
+## generators (fill + blend + baked-font text) driven through rhi_draw, a 2x2
+## texel-format probe and a partial-alpha probe.
+##
+## Texture words: the contract (docs/RHI_CONTRACT.md §3) says one 0xAARRGGBB
+## word per texel, independent of the host. The backend hands the words to
+## Vulkan untouched, so the bytes in memory depend on the host endianness:
+##   big-endian (PS3):   AA RR GG BB  -> declare A8R8G8B8
+##   little-endian (x86): BB GG RR AA -> declare B8G8R8A8_UNORM
+## Both views name the same logical word, so a 0xFFFF0000 texel is red on
+## either host. A backend that picks the wrong VkFormat swaps R and B (or A
+## and R) and the texel-format probe below fails naming the corner and both
+## colours. The framebuffer readback is RGBA8 bytes on every host, so the
+## comparison repacks it back to 0xAARRGGBB (rgbaToArgb).
 ##
 ## Runs as `nimble testvk`. When src/vk/device.c is not in the tree yet (the UI
 ## lane owns it) the Vulkan half is skipped with a message; the oracle and the
@@ -154,6 +166,13 @@ proc syntheticAtlas(): Texture =
         else: 0x80FFFFFF'u32
   initTexture(16, 16, px)
 
+proc texelFormatAtlas(): Texture =
+  ## 2x2, one 0xAARRGGBB word per corner, the four values from the format
+  ## probe: red, green, blue, white. Row 0 is y = 0 (top).
+  initTexture(2, 2, @[
+    0xFFFF0000'u32, 0xFF00FF00'u32,   # (0,0) red     (1,0) green
+    0xFF0000FF'u32, 0xFFFFFFFF'u32])  # (0,1) blue    (1,1) white
+
 proc syntheticFont(): RhiFont =
   RhiFont(atlasSlot: 0, atlasWidth: 16, atlasHeight: 16, atlasY: 0,
           lineHeight: 10, ascent: 8,
@@ -253,6 +272,31 @@ proc buildScenes(): seq[Scene] =
   result.add Scene(name: "spritefont text", width: 64, height: 64,
                    clear: 0xFF000000'u32, textures: @[atlas],
                    cmds: @(textCmds[0 ..< textCount]))
+
+  # Texel-format probe: a 32x32 quad over the full 2x2 atlas, so each texel
+  # covers 16x16 destination pixels (nearest sampling puts the boundary at
+  # pixel 16). The four corner centres are asserted exactly below.
+  var texelFormat: seq[RhiCmd]
+  texelFormat.add quad(RhiKindTexturedQuad, 0, 0, 0, 32, 32,
+                       (u0: 0'i32, v0: 0'i32, u1: 65536'i32, v1: 65536'i32),
+                       0xFFFFFFFF'u32)
+  result.add Scene(name: "texel format", width: 64, height: 64,
+                   clear: 0xFF000000'u32, textures: @[texelFormatAtlas()],
+                   cmds: texelFormat)
+
+  # Partial alpha: a single 0x80FF0000 texel (A=0x80, R=0xFF) over black.
+  # Straight src-alpha over black gives R = 255*128/255 = 128 and G = B = 0:
+  # any alpha leaking into a colour channel (or a wrong channel order) shows
+  # up as non-zero G/B or a wrong R.
+  var texelAlpha: seq[RhiCmd]
+  texelAlpha.add solidQuad(RhiKindFillRect, 0, 0, 64, 64, 0x00000000'u32)
+  texelAlpha.add quad(RhiKindTexturedQuad, 0, 0, 0, 16, 16,
+                      (u0: 0'i32, v0: 0'i32, u1: 65536'i32, v1: 65536'i32),
+                      0xFFFFFFFF'u32)
+  result.add Scene(name: "texel alpha", width: 64, height: 64,
+                   clear: 0xFF000000'u32,
+                   textures: @[initTexture(1, 1, @[0x80FF0000'u32])],
+                   cmds: texelAlpha)
 
   result.add buildUiScene()
 
@@ -527,7 +571,7 @@ block drawContract:
 
 block sceneChecks:
   let scenes = buildScenes()
-  doAssert scenes.len == 7
+  doAssert scenes.len == 9
   for scene in scenes:
     let image = rasterize(scene.cmds, scene.textures, scene.width,
                           scene.height, scene.clear)
@@ -609,6 +653,26 @@ when HasDevice:
       for i in 0 ..< actual.pixels.len:
         actual.pixels[i] = actual.pixels[i] and 0x00FFFFFF'u32
         expected.pixels[i] = expected.pixels[i] and 0x00FFFFFF'u32
+      # The format probes assert exact corners: a swapped channel fails here
+      # naming the corner and both colours, not just a max-diff number.
+      if scene.name == "texel format":
+        let corners = [(8, 8, 0x00FF0000'u32, "red"),
+                       (24, 8, 0x0000FF00'u32, "green"),
+                       (8, 24, 0x000000FF'u32, "blue"),
+                       (24, 24, 0x00FFFFFF'u32, "white")]
+        for (x, y, want, name) in corners:
+          let got = actual[x, y]
+          doAssert got == want, name & " corner (" & $x & ", " & $y &
+            "): expected 0x" & toHex(want, 8) & ", got 0x" & toHex(got, 8)
+      if scene.name == "texel alpha":
+        # A 0x80FF0000 texel over black: R = 128, G = B = 0. G/B non-zero
+        # means the alpha byte (or a swapped channel) leaked into RGB.
+        let got = actual[8, 8]
+        doAssert (got and 0x0000FFFF'u32) == 0,
+          "alpha leaked into G/B at (8, 8): got 0x" & toHex(got, 8)
+        let r = int((got shr 16) and 0xFF'u32)
+        doAssert abs(r - 128) <= 1,
+          "expected R around 128 at (8, 8), got 0x" & toHex(got, 8)
       let geo = geometryMatches(expected, actual, scene.clear and 0x00FFFFFF'u32)
       let diff = maxChannelDiff(expected, actual)
       echo scene.name, ": geometry ", (if geo: "match" else: "DIFF"),
