@@ -1339,21 +1339,51 @@ static void rhi_clear_ui_texture(void)
   g_ui_h = 0;
 }
 
+/* Rejections are never silent: the caller sees 0, rhi_last_error reports
+ * RHI_TEXTURE and the reason reaches the boot log through rhi_log_line (the
+ * hook the game defines). Without the hook it falls back to stderr. */
+static void texture_reject(int slot, const char *reason)
+{
+  char line[160];
+  snprintf(line, sizeof(line), "texture slot %d rejected: %s", slot, reason);
+  if (rhi_log_line != NULL)
+    rhi_log_line(line);
+  else
+    fprintf(stderr, "[bones_rhi] %s\n", line);
+  g_last_error = RHI_TEXTURE;
+}
+
 int rhi_set_texture_slot(int slot, int width, int height, const void *rgba)
 {
   rhi_texture_slot *t;
   u32 size;
+  char reason[64];
+  if (rgba == NULL) {
+    texture_reject(slot, "no data");
+    return 0;
+  }
+  if (width <= 0 || height <= 0) {
+    snprintf(reason, sizeof(reason), "empty size %dx%d", width, height);
+    texture_reject(slot, reason);
+    return 0;
+  }
+  if (slot < 0 || slot >= (int)RHI_TEXTURE_SLOTS) {
+    snprintf(reason, sizeof(reason), "slot outside 0..%d",
+             (int)RHI_TEXTURE_SLOTS - 1);
+    texture_reject(slot, reason);
+    return 0;
+  }
   /* PS3 pitch rule: width * 4 bytes must be 64-byte aligned. Rejecting here
    * keeps a bad upload from sampling garbage later. */
-  if (rgba == NULL || width <= 0 || height <= 0 || slot < 0 ||
-      slot >= (int)RHI_TEXTURE_SLOTS || (width % 16) != 0) {
-    g_last_error = RHI_TEXTURE;
+  if ((width % 16) != 0) {
+    snprintf(reason, sizeof(reason), "width %d%%16 != 0", width);
+    texture_reject(slot, reason);
     return 0;
   }
   if (width > RHI_TEXTURE_MAX_DIM || height > RHI_TEXTURE_MAX_DIM) {
-    fprintf(stderr, "[bones_rhi] texture %dx%d exceeds %d; rejected\n",
-            width, height, RHI_TEXTURE_MAX_DIM);
-    g_last_error = RHI_TEXTURE;
+    snprintf(reason, sizeof(reason), "dimension %dx%d > %d",
+             width, height, RHI_TEXTURE_MAX_DIM);
+    texture_reject(slot, reason);
     return 0;
   }
   if (slot == 0) {
