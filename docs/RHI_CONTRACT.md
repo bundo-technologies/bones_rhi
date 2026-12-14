@@ -48,6 +48,10 @@ contiguous runs with identical kind, slot, clip and alpha.
 
 - Integer pixel coordinates, top-left origin, y grows down.
 - Texture format is A8R8G8B8 linear, no mipmaps, nearest filtering, clamp.
+- Texture upload is one 0xAARRGGBB word per texel (`argb`); the backend picks
+  its texture format from the host endianness. On the big-endian PS3 the word
+  is A,R,G,B in memory and the backend declares A8R8G8B8; on a little-endian
+  host it is B,G,R,A and the Vulkan backend declares B8G8R8A8_UNORM.
 - UV are fixed point 1/65536 and address texel centres
   (`(2i + 1) * size / (2 * width)`).
 - Texture pitch is `width * 4`; backends must reject or pad widths whose pitch

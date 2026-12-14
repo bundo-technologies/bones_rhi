@@ -53,9 +53,11 @@ typedef struct {
 
 void bvk_surface_stats(BvkSurfaceStats *out);
 
-/* Slots 0..14, RGBA8 (A8R8G8B8 linear), sem mip, clamp, nearest.
+/* Slots 0..14, sem mip, clamp, nearest. Uma palavra 0xAARRGGBB por texel
+ * (argb); o backend escolhe o formato conforme a endianness: PS3 (BE) ve
+ * A,R,G,B e declara A8R8G8B8, o host LE ve B,G,R,A e declara B8G8R8A8_UNORM.
  * pitch = width*4. Largura/altura <= 4096. */
-int  bvk_texture_slot_set(int slot, int width, int height, const void *rgba);
+int  bvk_texture_slot_set(int slot, int width, int height, const void *argb);
 void bvk_texture_slot_clear(int slot);
 
 /* Um frame. clearRgb é 0x00RRGGBB. */

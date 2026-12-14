@@ -93,7 +93,9 @@ int rhi_present(int id);
 int rhi_set_presentation_hz(int hz);
 
 /* Texture upload. Pitch is width * 4 and must be 64-byte aligned. */
-int rhi_set_texture_slot(int slot, int width, int height, const void *rgba);
+/* One 0xAARRGGBB word per texel (argb); the backend picks its texture format
+ * from the host endianness. Pitch is width * 4. */
+int rhi_set_texture_slot(int slot, int width, int height, const void *argb);
 void rhi_clear_texture_slot(int slot);
 
 /* UI helpers: append quads (and baked-font text) to the caller's array. */
