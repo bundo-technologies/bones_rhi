@@ -7,7 +7,24 @@
 ## The layout mirrors XNA's SpriteFont.Draw: each glyph is emitted at
 ## (pen + xOffset, pen + yOffset) cropped to its atlas rect, then the pen
 ## advances by xAdvance. '\n' returns the pen to the starting column and moves
-## it down one lineHeight. Pair kerning is not applied in this phase.
+## it down one lineHeight.
+##
+## UI scale: `uiNum`/`uiDen` (default 1/1) map the 720p text geometry onto the
+## screen with the same border snap as the rest of the UI (the game's ui_scale
+## documents the rule): every destination EDGE is rounded, never a size, so
+## adjacent glyphs keep sharing edges. Source rects and UVs never scale.
+## At 150% vanilla scales the whole UI target with LinearClamp (Options.cs:534,
+## Game1.cs:2523-2526, :14409-14416), so its text is also irregular/blurred;
+## our snap stays nearest-sampled and therefore sharper, with uneven stems.
+## That is a FILTER difference, not a size difference: the glyph footprint is
+## the same 1.5x, only the interpolation differs.
+##
+## Deliberately not applied yet, and why:
+##  - pair kerning: SpriteFont has no kerning pairs; RhiGlyph.kerning carries
+##    the left bearing, which is already part of xAdvance (left + width +
+##    right + spacing) and must not be added a second time.
+##  - the per-font `spacing` field: it is already folded into xAdvance when the
+##    font JSON is generated, so reading it again would double-count.
 
 import std/unicode
 
@@ -50,19 +67,35 @@ proc rhiGlyphIndex*(font: RhiFont, codepoint: int32): int =
       hi = mid - 1
   -1
 
+proc snapEdge*(v, num, den: int): int =
+  ## One 720p coordinate in screen pixels: half-up, floor for negatives
+  ## (the rule documented in the game's ui_scale). Identity at num == den.
+  if num == den:
+    return v
+  let n = v * num + den div 2
+  if n >= 0: n div den else: -((-n + den - 1) div den)
+
 proc rhiTextFont*(cmds: ptr RhiCmd, index, maxCommands: int,
                   font: RhiFont, x, y: int32, text: string,
-                  scale: int, tint: uint32): int =
+                  scale: int, tint: uint32,
+                  uiNum = 1, uiDen = 1): int =
   ## Lay out `text` and append one textured quad per glyph, returning the new
   ## command count. Missing glyphs are skipped without advancing, the pen is
   ## bounded by maxCommands, and non-positive scales or an unusable atlas
   ## leave the buffer untouched.
+  ##
+  ## `x`/`y` are 720p coordinates like everything else the UI scale touches:
+  ## with uiNum/uiDen > 1 the glyph edges are snapped after the origin is
+  ## added. A caller that already snapped its origin would snap it twice, so
+  ## pass raw 720p positions here.
   result = index
-  if cmds.isNil or maxCommands <= 0 or scale <= 0 or
+  if cmds.isNil or maxCommands <= 0 or scale <= 0 or uiNum <= 0 or uiDen <= 0 or
      font.atlasWidth <= 0 or font.atlasHeight <= 0 or font.glyphs.len == 0:
     return
   let table = cast[ptr UncheckedArray[RhiCmd]](cmds)
-  let lineStep = int32(max(1, font.lineHeight) * scale)
+  let lineStep = int32(max(1, font.lineHeight))
+  let originX = int(x)
+  let originY = int(y)
   var penX = 0'i32
   var penY = 0'i32
   for rune in text.runes:
@@ -76,12 +109,28 @@ proc rhiTextFont*(cmds: ptr RhiCmd, index, maxCommands: int,
     if result >= maxCommands:
       break
     let glyph = font.glyphs[glyphIndex]
+    # Snap EDGES, never sizes: two glyphs that shared an edge still do.
+    let left720 = originX + (int(penX) + int(glyph.xOffset)) * scale
+    let top720 = originY + (int(penY) + int(glyph.yOffset)) * scale
+    let right720 = originX + (int(penX) + int(glyph.xOffset) + int(glyph.w)) * scale
+    let bottom720 = originY + (int(penY) + int(glyph.yOffset) + int(glyph.h)) * scale
+    let left = snapEdge(left720, uiNum, uiDen)
+    let top = snapEdge(top720, uiNum, uiDen)
+    let right = snapEdge(right720, uiNum, uiDen)
+    let bottom = snapEdge(bottom720, uiNum, uiDen)
+    let w = right - left
+    let h = bottom - top
+    penX += glyph.xAdvance
+    if w <= 0 or h <= 0:
+      # A glyph thinner than a screen pixel at this scale: invisible, but it
+      # still occupies its advance.
+      continue
     table[result] = RhiCmd(
       kind: rhiWithSlot(RhiKindTexturedQuadAlpha, font.atlasSlot),
-      x: x + penX + int32(glyph.xOffset * scale),
-      y: y + penY + int32(glyph.yOffset * scale),
-      w: int32(glyph.w * scale),
-      h: int32(glyph.h * scale),
+      x: int32(left),
+      y: int32(top),
+      w: int32(w),
+      h: int32(h),
       u0: int32(((2 * glyph.x + 1) * UvScale) div (2 * font.atlasWidth)),
       v0: int32(((2 * (font.atlasY + glyph.y) + 1) * UvScale) div
                 (2 * font.atlasHeight)),
@@ -91,23 +140,23 @@ proc rhiTextFont*(cmds: ptr RhiCmd, index, maxCommands: int,
                 (2 * font.atlasHeight)),
       color: tint)
     inc result
-    penX += int32(glyph.xAdvance * scale)
 
-proc rhiTextWidth*(font: RhiFont, text: string, scale: int): int =
-  ## Width of the longest line after layout, matching rhiTextFont's pen.
-  ## Overhang from xOffset + glyph width is not counted (SpriteFont.MeasureString
-  ## advances by xAdvance only).
-  if scale <= 0 or font.glyphs.len == 0:
+proc rhiTextWidth*(font: RhiFont, text: string, scale: int,
+                   uiNum = 1, uiDen = 1): int =
+  ## Width of the longest line after layout, matching rhiTextFont's pen and
+  ## its edge snap. Overhang from xOffset + glyph width is not counted
+  ## (SpriteFont.MeasureString advances by xAdvance only).
+  if scale <= 0 or uiNum <= 0 or uiDen <= 0 or font.glyphs.len == 0:
     return 0
   var penX = 0
   var longest = 0
   for rune in text.runes:
     if rune == Rune(10):          # '\n'
-      longest = max(longest, penX)
+      longest = max(longest, snapEdge(penX * scale, uiNum, uiDen))
       penX = 0
       continue
     let glyphIndex = font.rhiGlyphIndex(int32(rune))
     if glyphIndex < 0:
       continue
-    penX += int(font.glyphs[glyphIndex].xAdvance) * scale
-  max(longest, penX)
+    penX += int(font.glyphs[glyphIndex].xAdvance)
+  max(longest, snapEdge(penX * scale, uiNum, uiDen))
