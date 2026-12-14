@@ -52,7 +52,10 @@ type
 
 proc cBvkAttachSurface(native: ptr BvkNativeWindow, width, height: cint): cint
   {.importc: "bvk_attach_surface", cdecl.}
+proc cBvkAttachVkSurface(surface: uint64, width, height: cint): cint
+  {.importc: "bvk_attach_vk_surface", cdecl.}
 proc cBvkDetachSurface() {.importc: "bvk_detach_surface", cdecl.}
+proc cBvkInstance(): uint64 {.importc: "bvk_vk_instance", cdecl.}
 
 proc cRhiStats(stats: ptr RhiStats)
   {.importc: "rhi_stats", cdecl.}
@@ -108,6 +111,18 @@ proc rhiAttachSurface*(display: pointer, window: uint,
   ## Without a call like this the backend keeps running headless.
   var native = BvkNativeWindow(display: display, window: window)
   cBvkAttachSurface(addr native, cint(width), cint(height)) != 0
+
+proc rhiAttachVkSurface*(surface: uint64, width, height: int): bool =
+  ## Attaches an already-created VkSurfaceKHR (passed as uint64, e.g. from
+  ## SDL_Vulkan_CreateSurface). The backend never destroys it: the creator
+  ## does, after rhiDetachSurface. The VkInstance to create it comes from
+  ## rhiVkInstance.
+  cBvkAttachVkSurface(surface, cint(width), cint(height)) != 0
+
+proc rhiVkInstance*(): uint64 =
+  ## Current VkInstance as uint64 (0 before init / after shutdown), for hosts
+  ## that create their own surface.
+  cBvkInstance()
 
 proc rhiDetachSurface*() =
   ## Back to the headless offscreen path; the readback stays valid.

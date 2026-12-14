@@ -365,10 +365,12 @@ static struct {
     BvkBatch *batches;
     int batchCount;
 
-    /* Desktop present path (X11). All zero until bvk_attach_surface. */
-    int desktopSurface;          /* instance has surface + xlib extensions */
+    /* Desktop present path. All zero until a surface is attached. */
+    int desktopSurface;          /* instance has VK_KHR_surface */
+    int xlibSurface;             /* instance also has VK_KHR_xlib_surface */
     int swapchainSupported;      /* device created with VK_KHR_swapchain */
     int surfaceAttached;
+    int surfaceOwned;            /* created by bvk_attach_surface (X11) */
     void *nativeDisplay;
     uint64_t nativeWindow;
     VkSurfaceKHR surface;
@@ -418,11 +420,9 @@ extern int bvk_stream_init(int width, int height, void *arena,
 extern void bvk_stream_begin_frame(void) BVK_WEAK;
 
 
-#ifdef VK_USE_PLATFORM_XLIB_KHR
 static int bvk_swapchain_create(int width, int height);
 static void bvk_swapchain_destroy(void);
 static int bvk_present_swapchain(int framebufferId);
-#endif
 
 static void bvk_log(const char *message)
 {
@@ -764,10 +764,8 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
     g.height = height;
     /* The arrays behind ppEnabledExtensionNames must outlive the
      * vkCreateInstance/vkCreateDevice calls, so they live at function scope. */
-#ifdef VK_USE_PLATFORM_XLIB_KHR
     const char *instanceExtensions[2];
     uint32_t instanceExtensionCount = 0;
-#endif
     const char *deviceExtensions[1];
     uint32_t deviceExtensionCount = 0;
     g.arena.base = (uint8_t *)arena;
@@ -794,8 +792,11 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
     VkInstanceCreateInfo instanceInfo = {0};
     instanceInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     instanceInfo.pApplicationInfo = &app;
-#ifdef VK_USE_PLATFORM_XLIB_KHR
     {
+        /* VK_KHR_surface is enabled whenever the loader has it: an external
+         * surface (host-created, e.g. SDL3) needs it even on a build without
+         * Xlib. The X11 surface extension is only added when its platform
+         * headers were compiled in. */
         uint32_t available = 0;
         VkExtensionProperties *properties = NULL;
         if (vkEnumerateInstanceExtensionProperties(NULL, &available, NULL) ==
@@ -805,21 +806,30 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
                 vkEnumerateInstanceExtensionProperties(NULL, &available,
                                                        properties) == VK_SUCCESS) {
                 int surface = 0;
+#ifdef VK_USE_PLATFORM_XLIB_KHR
                 int xlib = 0;
+#endif
                 for (uint32_t i = 0; i < available; i++) {
                     if (strcmp(properties[i].extensionName,
                                VK_KHR_SURFACE_EXTENSION_NAME) == 0)
                         surface = 1;
+#ifdef VK_USE_PLATFORM_XLIB_KHR
                     if (strcmp(properties[i].extensionName,
                                VK_KHR_XLIB_SURFACE_EXTENSION_NAME) == 0)
                         xlib = 1;
+#endif
                 }
-                if (surface && xlib) {
+                if (surface) {
                     instanceExtensions[instanceExtensionCount++] =
                         VK_KHR_SURFACE_EXTENSION_NAME;
-                    instanceExtensions[instanceExtensionCount++] =
-                        VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
                     g.desktopSurface = 1;
+#ifdef VK_USE_PLATFORM_XLIB_KHR
+                    if (xlib) {
+                        instanceExtensions[instanceExtensionCount++] =
+                            VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
+                        g.xlibSurface = 1;
+                    }
+#endif
                 }
             }
             free(properties);
@@ -828,7 +838,6 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
         instanceInfo.ppEnabledExtensionNames =
             instanceExtensionCount ? instanceExtensions : NULL;
     }
-#endif
     const char *validation = getenv("BVK_VALIDATION");
     const char *validationLayer = "VK_LAYER_KHRONOS_validation";
     if (validation != NULL && validation[0] != '0') {
@@ -948,8 +957,7 @@ int bvk_init(int width, int height, void *arena, size_t arena_size)
     {
         uint32_t available = 0;
         VkExtensionProperties *properties = NULL;
-        if (g.desktopSurface &&
-            vkEnumerateDeviceExtensionProperties(g.physical, NULL, &available,
+        if (vkEnumerateDeviceExtensionProperties(g.physical, NULL, &available,
                                                  NULL) == VK_SUCCESS &&
             available > 0) {
             properties = calloc(available, sizeof(*properties));
@@ -1614,8 +1622,6 @@ int bvk_read_pixels(void *dst, int *outWidth, int *outHeight)
 /* gates keep using the offscreen framebuffer + readback path.              */
 /* ------------------------------------------------------------------------- */
 
-#ifdef VK_USE_PLATFORM_XLIB_KHR
-
 static void bvk_present_resources_destroy(void)
 {
     for (int i = 0; i < BVK_FRAMES_IN_FLIGHT; i++) {
@@ -1865,6 +1871,66 @@ static int bvk_swapchain_create(int width, int height)
     return 1;
 }
 
+/* Drops the surface reference after a failed attach: the X11 one is ours and
+ * is destroyed; an external surface is only forgotten. */
+static int bvk_surface_attach_fail(void)
+{
+    if (g.surface != VK_NULL_HANDLE && g.surfaceOwned)
+        vkDestroySurfaceKHR(g.instance, g.surface, NULL);
+    g.surface = VK_NULL_HANDLE;
+    g.surfaceOwned = 0;
+    g.surfaceAttached = 0;
+    return 0;
+}
+
+/* Shared second half of both attach entry points: verify the queue can
+ * present, create the per-frame present resources and the swapchain. */
+static int bvk_surface_attach_common(int width, int height)
+{
+    VkBool32 supported = VK_FALSE;
+    vkGetPhysicalDeviceSurfaceSupportKHR(g.physical, g.queueFamily, g.surface,
+                                         &supported);
+    if (supported != VK_TRUE) {
+        bvk_fail(BVK_RE_PRESENT, "graphics queue family cannot present here");
+        return bvk_surface_attach_fail();
+    }
+    if (!bvk_present_resources_create())
+        return bvk_surface_attach_fail();
+    if (width <= 0)
+        width = g.width;
+    if (height <= 0)
+        height = g.height;
+    if (!bvk_swapchain_create(width, height)) {
+        bvk_present_resources_destroy();
+        return bvk_surface_attach_fail();
+    }
+    g.surfaceAttached = 1;
+    return 1;
+}
+
+int bvk_attach_vk_surface(uint64_t surface, int width, int height)
+{
+    if (!g.ready)
+        return bvk_fail(BVK_RE_INIT, "bvk_attach_vk_surface before bvk_init");
+    if (surface == 0)
+        return bvk_fail(BVK_RE_PRESENT, "attach needs a VkSurfaceKHR");
+    if (!g.desktopSurface || !g.swapchainSupported)
+        return bvk_fail(BVK_RE_PRESENT, "device lacks VK_KHR_surface/swapchain");
+    if (g.surface != VK_NULL_HANDLE || g.swapchain != VK_NULL_HANDLE)
+        bvk_detach_surface();
+    g.surface = (VkSurfaceKHR)(uintptr_t)surface;
+    g.surfaceOwned = 0;   /* the host created it; the host destroys it */
+    g.nativeDisplay = NULL;
+    g.nativeWindow = 0;
+    return bvk_surface_attach_common(width, height);
+}
+
+uint64_t bvk_vk_instance(void)
+{
+    return (uint64_t)(uintptr_t)g.instance;
+}
+
+#ifdef VK_USE_PLATFORM_XLIB_KHR
 int bvk_attach_surface(const BvkNativeWindow *native, int width, int height)
 {
     if (!g.ready)
@@ -1872,7 +1938,7 @@ int bvk_attach_surface(const BvkNativeWindow *native, int width, int height)
     if (native == NULL || native->display == NULL || native->window == 0)
         return bvk_fail(BVK_RE_PRESENT,
                         "attach needs an X11 display and window");
-    if (!g.desktopSurface || !g.swapchainSupported)
+    if (!g.xlibSurface || !g.swapchainSupported)
         return bvk_fail(BVK_RE_PRESENT,
                         "device lacks VK_KHR_surface/xlib/swapchain");
     if (g.surface != VK_NULL_HANDLE &&
@@ -1888,32 +1954,13 @@ int bvk_attach_surface(const BvkNativeWindow *native, int width, int height)
                                               &g.surface),
                        BVK_RE_PRESENT, "vkCreateXlibSurfaceKHR"))
             return 0;
-        VkBool32 supported = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(g.physical, g.queueFamily,
-                                             g.surface, &supported);
-        if (supported != VK_TRUE) {
-            vkDestroySurfaceKHR(g.instance, g.surface, NULL);
-            g.surface = VK_NULL_HANDLE;
-            return bvk_fail(BVK_RE_PRESENT,
-                            "graphics queue family cannot present here");
-        }
-        if (!bvk_present_resources_create()) {
-            vkDestroySurfaceKHR(g.instance, g.surface, NULL);
-            g.surface = VK_NULL_HANDLE;
-            return 0;
-        }
+        g.surfaceOwned = 1;
     }
     g.nativeDisplay = native->display;
     g.nativeWindow = native->window;
-    if (width <= 0)
-        width = g.width;
-    if (height <= 0)
-        height = g.height;
-    if (!bvk_swapchain_create(width, height))
-        return 0;
-    g.surfaceAttached = 1;
-    return 1;
+    return bvk_surface_attach_common(width, height);
 }
+#endif /* VK_USE_PLATFORM_XLIB_KHR */
 
 void bvk_detach_surface(void)
 {
@@ -1922,10 +1969,12 @@ void bvk_detach_surface(void)
     vkDeviceWaitIdle(g.device);
     bvk_swapchain_destroy();
     bvk_present_resources_destroy();
-    if (g.surface != VK_NULL_HANDLE) {
+    /* Only the surface we created (X11 attach) is ours to destroy; a host
+     * surface passed to bvk_attach_vk_surface stays with its creator. */
+    if (g.surface != VK_NULL_HANDLE && g.surfaceOwned)
         vkDestroySurfaceKHR(g.instance, g.surface, NULL);
-        g.surface = VK_NULL_HANDLE;
-    }
+    g.surface = VK_NULL_HANDLE;
+    g.surfaceOwned = 0;
     g.surfaceAttached = 0;
     g.nativeDisplay = NULL;
     g.nativeWindow = 0;
@@ -2169,8 +2218,6 @@ static int bvk_present_swapchain(int framebufferId)
     return 1;
 }
 
-#endif /* VK_USE_PLATFORM_XLIB_KHR */
-
 /* ------------------------------------------------------------------------- */
 /* rhi_* entry points owned by this file. The command-stream translation     */
 /* (rhi_draw, rhi_ui_*) lives in stream.c (UX B); begin/bind/clear are thin   */
@@ -2250,10 +2297,8 @@ int rhi_present(int id)
      * and present it paced by the present mode. */
     if (g.frameActive && !bvk_end_frame(id))
         return 0;
-#ifdef VK_USE_PLATFORM_XLIB_KHR
     if (g.swapchain != VK_NULL_HANDLE)
         return bvk_present_swapchain(id);
-#endif
     return 1;
 }
 
@@ -2266,14 +2311,12 @@ int rhi_set_presentation_hz(int hz)
     g.lastPresentNs = 0;
     g.sampleCount = 0;
     g.sampleIndex = 0;
-#ifdef VK_USE_PLATFORM_XLIB_KHR
     if (g.swapchain != VK_NULL_HANDLE) {
         /* FIFO vs FIFO_RELAXED is fixed at swapchain creation. */
         vkDeviceWaitIdle(g.device);
         if (!bvk_swapchain_create(g.swapchainWidth, g.swapchainHeight))
             return 0;
     }
-#endif
     return 1;
 }
 

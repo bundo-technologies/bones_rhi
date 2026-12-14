@@ -37,7 +37,19 @@ typedef struct {
  * apresentar no rhi_present. width/height <= 0 usam o tamanho do init.
  * Retorna 1 em sucesso, 0 em falha (log em stderr, backend segue headless). */
 int  bvk_attach_surface(const BvkNativeWindow *native, int width, int height);
+
+/* Anexa uma VkSurfaceKHR JÁ CRIADA pelo host (ex.: SDL_Vulkan_CreateSurface),
+ * passada como uint64 para este header não incluir vulkan.h. O backend NUNCA
+ * destrói essa superfície: quem a criou é quem a destrói, depois de chamar
+ * bvk_detach_surface(). Uma surface X11 criada por bvk_attach_surface é do
+ * backend e é destruída por ele no detach. O VkInstance para criar a surface
+ * externa vem de bvk_vk_instance(). width/height <= 0 usam o init. */
+int  bvk_attach_vk_surface(uint64_t surface, int width, int height);
 void bvk_detach_surface(void);
+
+/* VkInstance atual como uint64 (0 antes do init ou após o shutdown), para o
+ * host criar a superfície externa. Não é uma posse transferida. */
+uint64_t bvk_vk_instance(void);
 
 /* Contadores do caminho de apresentação, para a ferramenta de janela e para
  * diagnosticar recriações: quantas swapchains foram criadas e quantas vezes o

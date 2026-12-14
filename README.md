@@ -67,6 +67,13 @@ attaches an X11 window with `bvk_attach_surface` (see `src/vk/device.h`, or
 `rhiAttachSurface` in `src/rhi_vulkan.nim`); `rhi_present` then blits the
 framebuffer into a FIFO swapchain, rebuilding it on resize.
 
+The surface can also be created outside the backend, e.g. by SDL3:
+`bvk_attach_vk_surface(surface, width, height)` takes a `VkSurfaceKHR` as a
+`uint64_t` (the instance comes from `bvk_vk_instance()`), so the backend never
+learns which window system is in use. **Ownership: an external surface is
+destroyed by whoever created it**, after `bvk_detach_surface()`; only the X11
+surface created by `bvk_attach_surface` belongs to the backend.
+
 **Do not regenerate the shaders with `--target-env vulkan1.3`.** That emits
 SPIR-V 1.6, and this machine's RADV crashes inside `vkCreateGraphicsPipelines`
 on it. `make -C src/vk/shaders embed` uses `vulkan1.2` (SPIR-V 1.5), which every

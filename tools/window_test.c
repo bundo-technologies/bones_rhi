@@ -15,6 +15,13 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 
+/* Also exercise the external-surface path: the test creates its own
+ * VkSurfaceKHR (what an SDL3 host does) and hands it to the backend. */
+#ifndef VK_USE_PLATFORM_XLIB_KHR
+#define VK_USE_PLATFORM_XLIB_KHR 1
+#endif
+#include <vulkan/vulkan.h>
+
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -330,8 +337,50 @@ int main(void)
     int pacing_ok = median60 > 0.0 && median30 >= median60 * 1.6 &&
                     median30 <= median60 * 3.0;
     printf("window_test: pacing %s\n", pacing_ok ? "ok" : "FAIL");
+    /* --- external surface: the host owns the VkSurfaceKHR --------------- */
+    int external_ok = 0;
+    int external_presents = 0;
+    bvk_detach_surface();
+    {
+        VkInstance instance = (VkInstance)(uintptr_t)bvk_vk_instance();
+        VkSurfaceKHR external = VK_NULL_HANDLE;
+        VkXlibSurfaceCreateInfoKHR info = {0};
+        info.sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR;
+        info.dpy = display;
+        info.window = window;
+        if (instance != VK_NULL_HANDLE &&
+            vkCreateXlibSurfaceKHR(instance, &info, NULL, &external) == VK_SUCCESS) {
+            BvkSurfaceStats before;
+            BvkSurfaceStats after;
+            memset(&before, 0, sizeof(before));
+            bvk_surface_stats(&before);
+            if (bvk_attach_vk_surface((uint64_t)(uintptr_t)external,
+                                      WIDTH, HEIGHT)) {
+                for (int frame = 0; frame < 60; frame++) {
+                    RhiCmd cmds[1];
+                    fill_rect(&cmds[0], 0, 0, WIDTH, HEIGHT,
+                              0x00602040u + (uint32_t)frame);
+                    bvk_begin_frame(0x000000u);
+                    bvk_stream_begin_frame();
+                    bvk_stream_submit(cmds, 1);
+                    if (!rhi_present(0))
+                        failures++;
+                }
+                memset(&after, 0, sizeof(after));
+                bvk_surface_stats(&after);
+                external_presents = after.presents - before.presents;
+                external_ok = external_presents >= 60;
+            }
+            /* The backend must not own it: detach, then destroy it here. */
+            bvk_detach_surface();
+            vkDestroySurfaceKHR(instance, external, NULL);
+        }
+    }
+    printf("window_test: external surface: attaches=%s presents=%d\n",
+           external_ok ? "ok" : "FAIL", external_presents);
+
     int ok = failures == 0 && scissor_mismatches == 0 &&
-             surface.swapchain_creates >= 2 && pacing_ok;
+             surface.swapchain_creates >= 2 && pacing_ok && external_ok;
     printf("window_test: %s\n", ok ? "ok" : "FAIL");
     bvk_detach_surface();
     bvk_shutdown();
