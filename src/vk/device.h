@@ -47,6 +47,13 @@ int  bvk_attach_surface(const BvkNativeWindow *native, int width, int height);
 int  bvk_attach_vk_surface(uint64_t surface, int width, int height);
 void bvk_detach_surface(void);
 
+/* Debug/test only: apresenta `framebufferId` e copia a imagem apresentada da
+ * swapchain para dst (bytes na mesma ordem do formato da swapchain). Serve
+ * para provar que o present não aplica gamma nem troca canais. Retorna 1
+ * quando a captura completou. */
+int  bvk_present_capture(int framebufferId, void *dst, int *outWidth,
+                         int *outHeight);
+
 /* VkInstance atual como uint64 (0 antes do init ou após o shutdown), para o
  * host criar a superfície externa. Não é uma posse transferida. */
 uint64_t bvk_vk_instance(void);
@@ -66,6 +73,7 @@ typedef struct {
     int out_of_date;
     int suboptimal;
     int presents;        /* presents actually queued (skipped ones excluded) */
+    int swapchain_format; /* VkFormat of the swapchain, -1 without a surface */
     int refresh_us;      /* measured display frame time, 0 until sampled */
     int pace_delay_us;   /* current 30 Hz skip delay */
 } BvkSurfaceStats;

@@ -384,6 +384,15 @@ static struct {
     int swapchainSupported;      /* device created with VK_KHR_swapchain */
     int surfaceAttached;
     int surfaceOwned;            /* created by bvk_attach_surface (X11) */
+    void *captureDst;            /* bvk_present_capture output, NULL normally */
+    int *captureWidth;
+    int *captureHeight;
+    int captured;
+    int swapchainCanCapture;
+    VkBuffer captureBuffer;
+    VkDeviceMemory captureMemory;
+    void *captureMap;
+    size_t captureCapacity;
     void *nativeDisplay;
     uint64_t nativeWindow;
     VkSurfaceKHR surface;
@@ -1256,6 +1265,12 @@ void bvk_shutdown(void)
             vkDestroyDescriptorPool(g.device, g.descriptorPool, NULL);
         if (g.setLayout != VK_NULL_HANDLE)
             vkDestroyDescriptorSetLayout(g.device, g.setLayout, NULL);
+        if (g.captureBuffer != VK_NULL_HANDLE) {
+            vkDestroyBuffer(g.device, g.captureBuffer, NULL);
+            vkFreeMemory(g.device, g.captureMemory, NULL);
+            g.captureBuffer = VK_NULL_HANDLE;
+            g.captureCapacity = 0;
+        }
         if (g.ring != VK_NULL_HANDLE)
             vkDestroyBuffer(g.device, g.ring, NULL);
         if (g.ringMemory != VK_NULL_HANDLE)
@@ -1769,6 +1784,25 @@ static void bvk_swapchain_destroy(void)
     }
 }
 
+/* SRGB attachments apply the transfer function on write; UNORM ones do not.
+ * Mixing the two through a blit is the gamma hazard this backend refuses (the
+ * two are different numeric interpretations even when their memory layout
+ * matches). */
+static int bvk_format_is_srgb(VkFormat format)
+{
+    switch (format) {
+    case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+    case VK_FORMAT_R8_SRGB:
+    case VK_FORMAT_R8G8_SRGB:
+    case VK_FORMAT_R8G8B8_SRGB:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static int bvk_swapchain_create(int width, int height)
 {
     VkSurfaceCapabilitiesKHR caps;
@@ -1877,6 +1911,10 @@ static int bvk_swapchain_create(int width, int height)
     info.imageExtent = extent;
     info.imageArrayLayers = 1;
     info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    g.swapchainCanCapture =
+        (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+    if (g.swapchainCanCapture)
+        info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;  /* capture */
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     info.preTransform = caps.currentTransform;
     info.compositeAlpha = composite;
@@ -1980,6 +2018,14 @@ static int bvk_surface_attach_common(int width, int height)
         bvk_present_resources_destroy();
         return bvk_surface_attach_fail();
     }
+    if (bvk_format_is_srgb(g.swapchainFormat)) {
+        bvk_fail(BVK_RE_PRESENT,
+                 "swapchain format is sRGB; the UNORM render target would be "
+                 "gamma-shifted by the present blit");
+        bvk_present_resources_destroy();
+        bvk_swapchain_destroy();
+        return bvk_surface_attach_fail();
+    }
     g.surfaceAttached = 1;
     return 1;
 }
@@ -1999,6 +2045,33 @@ int bvk_attach_vk_surface(uint64_t surface, int width, int height)
     g.nativeDisplay = NULL;
     g.nativeWindow = 0;
     return bvk_surface_attach_common(width, height);
+}
+
+int bvk_present_capture(int framebufferId, void *dst, int *outWidth,
+                        int *outHeight)
+{
+    if (g.swapchain == VK_NULL_HANDLE || dst == NULL)
+        return 0;
+    if (!g.swapchainCanCapture)
+        return bvk_fail(BVK_RE_PRESENT, "swapchain images are not TRANSFER_SRC");
+    size_t needed = (size_t)g.swapchainWidth * g.swapchainHeight * 4u;
+    if (needed > g.captureCapacity) {
+        if (g.captureBuffer != VK_NULL_HANDLE) {
+            vkDestroyBuffer(g.device, g.captureBuffer, NULL);
+            vkFreeMemory(g.device, g.captureMemory, NULL);
+        }
+        if (!bvk_create_host_buffer((VkDeviceSize)needed, &g.captureBuffer,
+                                    &g.captureMemory, &g.captureMap))
+            return 0;
+        g.captureCapacity = needed;
+    }
+    g.captureDst = dst;
+    g.captureWidth = outWidth;
+    g.captureHeight = outHeight;
+    g.captured = 0;
+    int ok = bvk_present_swapchain(framebufferId);
+    g.captureDst = NULL;
+    return ok && g.captured;
 }
 
 uint64_t bvk_vk_instance(void)
@@ -2148,6 +2221,14 @@ static int bvk_present_swapchain(int framebufferId)
     uint32_t slot = (uint32_t)(g.presentFrame % BVK_FRAMES_IN_FLIGHT);
     uint64_t now = bvk_monotonic_ns();
 
+    /* Never pass an SRGB/UNORM mismatch to the blit: the offscreen target is
+     * always R8G8B8A8_UNORM, and the driver may convert (gamma shift) or copy
+     * raw between classes - neither is guaranteed. */
+    if (bvk_format_is_srgb(g.swapchainFormat))
+        return bvk_fail(BVK_RE_PRESENT,
+                        "swapchain is sRGB and the target is UNORM: the "
+                        "present blit would shift gamma");
+
     /* 30 Hz: leave the frame rendered offscreen and skip this present. */
     if (g.presentationHz == 30 && !bvk_present_due(now))
         return 1;
@@ -2231,6 +2312,27 @@ static int bvk_present_swapchain(int framebufferId)
     barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     barrier.dstAccessMask = 0;
+    if (g.captureDst != NULL && g.swapchainCanCapture) {
+        /* Test-only readback of what the window will show. */
+        barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0,
+                             NULL, 1, &barrier);
+        VkBufferImageCopy captureCopy = {0};
+        captureCopy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        captureCopy.imageSubresource.layerCount = 1;
+        captureCopy.imageExtent.width = g.swapchainWidth;
+        captureCopy.imageExtent.height = g.swapchainHeight;
+        captureCopy.imageExtent.depth = 1;
+        vkCmdCopyImageToBuffer(command, g.swapchainImages[imageIndex],
+                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                              g.captureBuffer, 1, &captureCopy);
+        barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        barrier.dstAccessMask = 0;
+    }
     vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0,
                          NULL, 1, &barrier);
@@ -2279,6 +2381,16 @@ static int bvk_present_swapchain(int framebufferId)
     VkResult presented = vkQueuePresentKHR(g.queue, &present);
     g.presentFrame++;
     g.presents++;
+    if (g.captureDst != NULL && g.swapchainCanCapture) {
+        size_t size = (size_t)g.swapchainWidth * g.swapchainHeight * 4u;
+        if (vkWaitForFences(g.device, 1, &g.presentFences[slot], VK_TRUE,
+                            UINT64_MAX) == VK_SUCCESS) {
+            memcpy(g.captureDst, g.captureMap, size);
+            if (g.captureWidth != NULL) *g.captureWidth = (int)g.swapchainWidth;
+            if (g.captureHeight != NULL) *g.captureHeight = (int)g.swapchainHeight;
+            g.captured = 1;
+        }
+    }
     bvk_pacing_update(bvk_monotonic_ns());
     if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR) {
         if (presented == VK_ERROR_OUT_OF_DATE_KHR)
@@ -2442,6 +2554,8 @@ void bvk_surface_stats(BvkSurfaceStats *out)
     out->out_of_date = g.surfaceOutOfDate;
     out->suboptimal = g.surfaceSuboptimal;
     out->presents = g.presents;
+    out->swapchain_format = g.swapchain != VK_NULL_HANDLE
+        ? (int)g.swapchainFormat : -1;
     out->refresh_us = (int)(g.refreshNs / 1000ull);
     out->pace_delay_us = (int)(g.paceDelayNs / 1000ull);
 }

@@ -38,8 +38,12 @@ void bvk_stream_begin_frame(void);
 int  bvk_stream_submit(const RhiCmd *cmds, int count);
 void bvk_stream_counts(int32_t *submitted, int32_t *drawn, int32_t *dropped);
 
-#define WIDTH 1280
-#define HEIGHT 720
+/* Defaults; `window_test [width height]` overrides them so the 1080p lane can
+ * be reproduced (the swapchain extent follows the window). */
+static int g_width = 1280;
+static int g_height = 720;
+#define WIDTH g_width
+#define HEIGHT g_height
 #define FRAMES 300
 #define CHECK_EVERY 60
 #define RESIZE_FRAME 150
@@ -102,9 +106,18 @@ static void reset_clip(RhiCmd *cmd)
     cmd->kind = RHI_CMD_RESET_CLIP;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    Display *display = XOpenDisplay(NULL);
+    Display *display;
+    if (argc >= 3) {
+        g_width = atoi(argv[1]);
+        g_height = atoi(argv[2]);
+        if (g_width <= 0 || g_height <= 0) {
+            printf("window_test: FAIL bad size %s %s\n", argv[1], argv[2]);
+            return 1;
+        }
+    }
+    display = XOpenDisplay(NULL);
     if (display == NULL) {
         printf("window_test: SKIP (no X11 display; DISPLAY unset?)\n");
         return 0;
@@ -251,6 +264,55 @@ int main(void)
         }
     }
 
+    /* --- present fidelity: the presented image must equal the offscreen one,
+     * with no gamma shift and no channel swap beyond the swapchain's byte
+     * order. A saturated fill makes any of those visible. --- */
+    int present_ok = 0;
+    {
+        BvkSurfaceStats formats;
+        memset(&formats, 0, sizeof(formats));
+        bvk_surface_stats(&formats);
+        int surface_format = formats.swapchain_format;
+        RhiCmd cmds[1];
+        fill_rect(&cmds[0], 0, 0, WIDTH, HEIGHT, 0x00336699u);
+        bvk_begin_frame(0x000000u);
+        bvk_stream_begin_frame();
+        bvk_stream_submit(cmds, 1);
+        if (bvk_end_frame(0)) {
+            unsigned char *swap = malloc((size_t)WIDTH * HEIGHT * 4u);
+            unsigned char *offscreen = malloc((size_t)WIDTH * HEIGHT * 4u);
+            int swapW = 0, swapH = 0, offW = 0, offH = 0;
+            if (swap != NULL && offscreen != NULL &&
+                bvk_present_capture(0, swap, &swapW, &swapH) &&
+                bvk_read_pixels(offscreen, &offW, &offH)) {
+                size_t at = ((size_t)(HEIGHT / 2) * WIDTH + WIDTH / 2) * 4u;
+                /* Offscreen is RGBA8; the swapchain follows its own format:
+                 * B8G8R8A8 stores B,G,R,A; R8G8B8A8 and A8B8G8R8_PACK32 store
+                 * R,G,B,A. */
+                int bgra = (surface_format == 44 || surface_format == 50);
+                unsigned char r = bgra ? swap[at + 2] : swap[at];
+                unsigned char g = swap[at + 1];
+                unsigned char b = bgra ? swap[at] : swap[at + 2];
+                int dr = abs((int)r - (int)offscreen[at]);
+                int dg = abs((int)g - (int)offscreen[at + 1]);
+                int db = abs((int)b - (int)offscreen[at + 2]);
+                present_ok = dr <= 1 && dg <= 1 && db <= 1;
+                printf("window_test: present fidelity %s: offscreen "
+                       "(%u,%u,%u) swapchain %s (%u,%u,%u) format %d\n",
+                       present_ok ? "ok" : "FAIL",
+                       offscreen[at], offscreen[at + 1], offscreen[at + 2],
+                       bgra ? "BGR" : "RGB", swap[at], swap[at + 1],
+                       swap[at + 2], surface_format);
+            } else {
+                printf("window_test: present fidelity SKIP (capture "
+                       "unavailable)\n");
+                present_ok = 1;   /* not a failure on surfaces without it */
+            }
+            free(swap);
+            free(offscreen);
+        }
+    }
+
     /* --- 30 Hz pacing: must present roughly every second display frame --- */
     double median60 = 0.0;
     {
@@ -389,7 +451,8 @@ int main(void)
            external_ok ? "ok" : "FAIL", external_presents);
 
     int ok = failures == 0 && scissor_mismatches == 0 &&
-             surface.swapchain_creates >= 2 && pacing_ok && external_ok;
+             surface.swapchain_creates >= 2 && pacing_ok && external_ok &&
+             present_ok;
     printf("window_test: %s\n", ok ? "ok" : "FAIL");
     bvk_detach_surface();
     bvk_shutdown();
