@@ -1925,6 +1925,21 @@ proc bvkSurfaceStats(stats: ptr BvkSurfaceStats) =
   stats.pace_delay_us = cint(g.paceDelayNs div 1000'u64)
 
 # ---------------------------------------------------------------------------
+# Accessors for the core Vulkan backend (rhi_vk.nim). The core layer shares
+# this Vulkan instance/device instead of creating a second one.
+# ---------------------------------------------------------------------------
+
+proc bvkDeviceInitialized*(): bool = g.ready
+proc bvkEnsureInit*(width, height: int, arena: pointer, arenaSize: int): bool =
+  bvkInit(width, height, arena, arenaSize)
+proc bvkDeviceHandle*(): VkDevice = g.device
+proc bvkPhysicalHandle*(): VkPhysicalDevice = g.physical
+proc bvkQueueHandle*(): VkQueue = g.queue
+proc bvkQueueFamilyIndex*(): uint32 = g.queueFamily
+proc bvkDeviceReady*(): bool = bvkIsReady()
+proc bvkShutdownShared*() = bvkShutdown()
+
+# ---------------------------------------------------------------------------
 # Public 2D entry points (bindings/rhi.h)
 # ---------------------------------------------------------------------------
 

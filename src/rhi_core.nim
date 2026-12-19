@@ -221,6 +221,7 @@ method backendName*(d: CoreDevice): string {.base.} = ""
 method apiVersionStr*(d: CoreDevice): string {.base.} = ""
 method maxTexSize*(d: CoreDevice): int {.base.} = 0
 method waitIdle*(d: CoreDevice) {.base.} = discard
+method releaseDevice*(d: CoreDevice) {.base.} = discard
 
 method createBuffer*(d: CoreDevice, desc: BufferDesc,
                      initialData: pointer): CoreBuffer {.base.} = nil
@@ -328,6 +329,7 @@ proc destroyDevice*(d: Device) =
   let dev = deviceOf(d)
   if dev != nil:
     dev.waitIdle()
+    dev.releaseDevice()
   release(deviceTable, uint32(d))
 
 proc backend*(d: Device): Backend =

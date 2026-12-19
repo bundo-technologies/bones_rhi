@@ -32,5 +32,10 @@ task testvkwindow, "Vulkan X11 present checks (skips without a presentable DISPL
   exec "xvfb-run -a nim c -r --hints:off --warnings:off --path:src " &
        "--nimcache:build/nimcache-vkw -o:build/tests/t_vk_window tests/t_vk_window.nim"
 
+task testvkc, "Vulkan core backend checks (buffer, texture, RT, pipeline, draw, readback)":
+  exec "mkdir -p build/tests"
+  exec "nim c -r --hints:off --warnings:off --path:src " &
+       "--nimcache:build/nimcache-vkc -o:build/tests/t_vk_core tests/t_vk_core.nim"
+
 task testabi, "Compile-time ABI checks only":
   exec "nim check --hints:off --warnings:off -d:bonesRhiNull --path:src tests/t_foundation.nim"

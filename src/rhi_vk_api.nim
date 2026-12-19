@@ -442,6 +442,23 @@ type
     pBufferInfo*: pointer
     pTexelBufferView*: pointer
 
+  VkDescriptorBufferInfo* {.importc: "VkDescriptorBufferInfo",
+    header: "<vulkan/vulkan.h>", bycopy.} = object
+    buffer*: VkBuffer
+    offset*: uint64
+    range*: uint64
+
+  VkPipelineDepthStencilStateCreateInfo* {.importc: "VkPipelineDepthStencilStateCreateInfo",
+    header: "<vulkan/vulkan.h>", bycopy.} = object
+    sType*: cint
+    pNext*: pointer
+    flags*: uint32
+    depthTestEnable*: uint32
+    depthWriteEnable*: uint32
+    depthCompareOp*: cint
+    depthBoundsTestEnable*: uint32
+    stencilTestEnable*: uint32
+
   VkPushConstantRange* {.importc: "VkPushConstantRange",
     header: "<vulkan/vulkan.h>", bycopy.} = object
     stageFlags*: uint32
@@ -919,6 +936,41 @@ const
   VK_FORMAT_B8G8R8A8_UNORM* = 0x2c
   VK_FORMAT_B8G8R8A8_SRGB* = 0x32
   VK_FORMAT_R32G32_SINT* = 0x66
+  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT* = 0x20
+  VK_IMAGE_ASPECT_DEPTH_BIT* = 2
+  VK_IMAGE_ASPECT_STENCIL_BIT* = 4
+  VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL* = 0x3b9e7768
+  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER* = 6
+  VK_INDEX_TYPE_UINT32* = 1
+  VK_ACCESS_MEMORY_WRITE_BIT* = 0x10000
+  VK_ACCESS_COLOR_ATTACHMENT_READ_BIT* = 0x80
+  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT* = 0x200
+  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT* = 0x400
+  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT* = 0x10000
+  VK_SHADER_STAGE_ALL_GRAPHICS* = 0x1f
+  VK_SHADER_STAGE_COMPUTE_BIT* = 0x20
+  VK_COMPARE_OP_NEVER* = 0
+  VK_COMPARE_OP_EQUAL* = 2
+  VK_COMPARE_OP_LESS_OR_EQUAL* = 3
+  VK_COMPARE_OP_GREATER* = 4
+  VK_COMPARE_OP_GREATER_OR_EQUAL* = 6
+  VK_COMPARE_OP_ALWAYS* = 7
+  VK_PRIMITIVE_TOPOLOGY_LINE_LIST* = 1
+  VK_PRIMITIVE_TOPOLOGY_POINT_LIST* = 0
+  VK_CULL_MODE_FRONT_BIT* = 1
+  VK_CULL_MODE_BACK_BIT* = 2
+  VK_FRONT_FACE_CLOCKWISE* = 1
+  VK_SAMPLER_ADDRESS_MODE_REPEAT* = 0
+  VK_BORDER_COLOR_INT_OPAQUE_BLACK* = 3
+  VK_SAMPLER_MIPMAP_MODE_LINEAR* = 1
+  VK_FORMAT_R8_UNORM* = 9
+  VK_FORMAT_R32_SFLOAT* = 0x64
+  VK_FORMAT_D24_UNORM_S8_UINT* = 0x81
+  VK_FORMAT_D32_SFLOAT* = 0x7e
+  VK_FORMAT_R32G32_SFLOAT* = 0x67
+  VK_FORMAT_R32G32B32_SFLOAT* = 0x6a
+  VK_FORMAT_R32G32B32A32_SFLOAT* = 0x6d
+  VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO* = 0x19
   VK_FORMAT_R32_UINT* = 0x62
   VK_SAMPLE_COUNT_1_BIT* = 1
   VK_IMAGE_TILING_OPTIMAL* = 0
@@ -949,6 +1001,11 @@ const
   VK_SHADER_STAGE_FRAGMENT_BIT* = 0x10
   VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT* = 4
   VK_FILTER_NEAREST* = 0
+  VK_FILTER_LINEAR* = 1
+  VK_PIPELINE_BIND_POINT_GRAPHICS* = 0
+  VK_FORMAT_UNDEFINED* = 0
+  VK_ATTACHMENT_LOAD_OP_LOAD* = 0
+  VK_COMPARE_OP_LESS* = 1
   VK_SAMPLER_MIPMAP_MODE_NEAREST* = 0
   VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE* = 2
   VK_POLYGON_MODE_FILL* = 0
@@ -1267,6 +1324,21 @@ proc vkCreateXlibSurfaceKHR*(instance: VkInstance,
 proc vkDestroySurfaceKHR*(instance: VkInstance, surface: VkSurfaceKHR,
                          allocator: pointer)
   {.importc: "vkDestroySurfaceKHR", header: "<vulkan/vulkan.h>", cdecl.}
+proc vkUnmapMemory*(device: VkDevice, memory: VkDeviceMemory)
+  {.importc: "vkUnmapMemory", header: "<vulkan/vulkan.h>", cdecl.}
+proc vkResetCommandPool*(device: VkDevice, pool: VkCommandPool,
+                         flags: uint32): VkResult
+  {.importc: "vkResetCommandPool", header: "<vulkan/vulkan.h>", cdecl.}
+proc vkResetDescriptorPool*(device: VkDevice, pool: VkDescriptorPool,
+                            flags: uint32): VkResult
+  {.importc: "vkResetDescriptorPool", header: "<vulkan/vulkan.h>", cdecl.}
+proc vkCmdBindIndexBuffer*(command: VkCommandBuffer, buffer: VkBuffer,
+                           offset: uint64, indexType: cint)
+  {.importc: "vkCmdBindIndexBuffer", header: "<vulkan/vulkan.h>", cdecl.}
+proc vkCmdDrawIndexed*(command: VkCommandBuffer, indexCount: uint32,
+                       instanceCount: uint32, firstIndex: uint32,
+                       vertexOffset: int32, firstInstance: uint32)
+  {.importc: "vkCmdDrawIndexed", header: "<vulkan/vulkan.h>", cdecl.}
 proc vkCmdSetBlendConstants*(command: VkCommandBuffer,
                             blendConstants: ptr cfloat)
   {.importc: "vkCmdSetBlendConstants", header: "<vulkan/vulkan.h>", cdecl.}

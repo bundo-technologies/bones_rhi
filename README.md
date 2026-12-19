@@ -43,8 +43,9 @@ src/rhi_vk_shaders.nim embedded SPIR-V
 src/text.nim        text layout for the shared SpriteFont path
 src/rhi_core.nim    core layer: handles, Nim API and the rhi_core_* C ABI
 src/rhi_gl.nim      OpenGL core backend (functions from a host callback)
-src/rsx/            RSX shader sources/data and the compile-only Makefile
-src/vk/             Vulkan shader sources
+src/rhi_vk.nim      Vulkan core backend (shares the 2D Vulkan device)
+src/rsx/            RSX shader sources/provenance data, compile-only Makefile
+src/vk/             Vulkan shader sources and the C interface reference
 bindings/rhi.h      public 2D C ABI shared by the backends
 bindings/rhi_core.h public core C ABI (u32 handles, C enums)
 tests/              ABI, headless and backend behaviour checks
@@ -61,6 +62,8 @@ nimble testgl               # OpenGL core backend checks (Xvfb)
 nimble testvk               # Vulkan 2D image tests against the ref raster
 nimble testvkwindow         # Vulkan X11 present checks (skips without a
                             # presentable DISPLAY; Xvfb has no DRI3 here)
+nimble testvkc              # Vulkan core backend checks (buffer, texture,
+                            # render target, pipeline, draw, readback)
 nim c -d:bonesRhiNull ...   # explicit headless selection
 ```
 

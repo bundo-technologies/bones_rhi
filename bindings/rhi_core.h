@@ -240,6 +240,9 @@ typedef void *(*RhiCoreProcLoader)(void *user, const char *name);
 
 RhiDevice rhi_core_gl_create_device(RhiCoreProcLoader loader, void *user);
 
+/* Vulkan: shares the instance/device of the 2D Vulkan backend. */
+RhiDevice rhi_core_vk_create_device(void);
+
 void rhi_core_destroy_device(RhiDevice device);
 RhiBackend rhi_core_backend(RhiDevice device);
 const char *rhi_core_device_name(RhiDevice device);
