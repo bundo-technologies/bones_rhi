@@ -1,11 +1,20 @@
-## Vulkan backend: Nim bindings for the C implementation in `src/vk/`
-## (device.c plus stream.c/present.c from UX B). Every wrapper is a direct C
-## call, same shape as rhi_rsx.nim; the `c` prefix keeps the imports from
-## colliding with the Nim wrappers defined below.
+## Vulkan backend: the implementation is in Nim.
 ##
-## Selected with `-d:bonesRhiVulkan`. The C side is compiled by the consumer's
-## build (the PS3 port compiles device.c and stream.c into the PPU binary);
-## `nimble test` keeps running the null backend.
+## `rhi_vk_device.nim` is the device/resources/frame/present half (port of
+## src/vk/device.c), `rhi_vk_stream.nim` the command-stream translation (port
+## of src/vk/stream.c), `rhi_vk_present.nim` the headless present entry point
+## and `rhi_ui.nim` the shared UI/text generators. The C symbols declared in
+## bindings/rhi.h are exported by those modules, so the host-facing ABI is
+## unchanged; the wrappers below keep the Nim API and the surface helpers.
+##
+## Selected with `-d:bonesRhiVulkan`. Nothing here links a C backend.
+
+import rhi_vk_device
+import rhi_vk_present
+import rhi_vk_stream
+import rhi_ui
+
+export rhi_ui
 
 proc cRhiInit(width, height: cint, hostArena: pointer,
               arenaSize: cint): cint
@@ -16,7 +25,7 @@ proc cRhiGetResolution(width, height: ptr cint): cint
 proc cRhiAddFramebuffer(id, width, height: cint): cint
   {.importc: "rhi_add_framebuffer", cdecl.}
 proc cRhiFlip(id: cint) {.importc: "rhi_flip", cdecl.}
-proc cRhiBeginFrame() {.importc: "rhi_begin_frame", cdecl.}
+proc cRhiBeginFrame(): cint {.importc: "rhi_begin_frame", cdecl.}
 proc cRhiBindFramebuffer(id: cint)
   {.importc: "rhi_bind_framebuffer", cdecl.}
 proc cRhiClear(rgb: uint32) {.importc: "rhi_clear", cdecl.}
@@ -30,25 +39,10 @@ proc cRhiSetTextureSlot(slot, width, height: cint, rgba: pointer): cint
   {.importc: "rhi_set_texture_slot", cdecl.}
 proc cRhiClearTextureSlot(slot: cint)
   {.importc: "rhi_clear_texture_slot", cdecl.}
-proc cRhiUiFill(cmds: ptr RhiCmd, index, maxCommands: cint,
-                x, y, w, h: cint, rgb: uint32): cint
-  {.importc: "rhi_ui_fill", cdecl.}
-proc cRhiUiBlend(cmds: ptr RhiCmd, index, maxCommands: cint,
-                 x, y, w, h: cint, argb: uint32): cint
-  {.importc: "rhi_ui_blend", cdecl.}
-proc cRhiUiText(cmds: ptr RhiCmd, index, maxCommands: cint,
-                x, y: cint, text: cstring, scale: cint,
-                argb: uint32): cint
-  {.importc: "rhi_ui_text", cdecl.}
-proc cRhiUiTextWidth(text: cstring, scale: cint): cint
-  {.importc: "rhi_ui_text_width", cdecl.}
-proc cRhiUiTextHeight(scale: cint): cint
-  {.importc: "rhi_ui_text_height", cdecl.}
-type
-  BvkNativeWindow* = object
-    ## Matches src/vk/device.h: X11 Display* and Window (xid).
-    display*: pointer
-    window*: uint
+proc cRhiStats(stats: ptr RhiStats)
+  {.importc: "rhi_stats", cdecl.}
+proc cRhiLastError(): cint
+  {.importc: "rhi_last_error", cdecl.}
 
 proc cBvkAttachSurface(native: ptr BvkNativeWindow, width, height: cint): cint
   {.importc: "bvk_attach_surface", cdecl.}
@@ -58,11 +52,6 @@ proc cBvkDetachSurface() {.importc: "bvk_detach_surface", cdecl.}
 proc cBvkInstance(): uint64 {.importc: "bvk_vk_instance", cdecl.}
 proc cBvkSetInstanceExtensions(names: cstringArray, count: cint): cint
   {.importc: "bvk_set_instance_extensions", cdecl.}
-
-proc cRhiStats(stats: ptr RhiStats)
-  {.importc: "rhi_stats", cdecl.}
-proc cRhiLastError(): cint
-  {.importc: "rhi_last_error", cdecl.}
 
 proc rhiInit*(width, height: int, hostArena: pointer, arenaSize: int): bool =
   cRhiInit(cint(width), cint(height), hostArena, cint(arenaSize)) != 0
@@ -83,7 +72,7 @@ proc rhiFlip*(id: int) =
   cRhiFlip(cint(id))
 
 proc rhiBeginFrame*() =
-  cRhiBeginFrame()
+  discard cRhiBeginFrame()
 
 proc rhiBindFramebuffer*(id: int) =
   cRhiBindFramebuffer(cint(id))
@@ -111,7 +100,7 @@ proc rhiAttachSurface*(display: pointer, window: uint,
   ## Binds an X11 window and starts presenting through it. `window` is the X11
   ## Window (xid); width/height <= 0 keep the resolution passed to rhiInit.
   ## Without a call like this the backend keeps running headless.
-  var native = BvkNativeWindow(display: display, window: window)
+  var native = BvkNativeWindow(display: display, window: culong(window))
   cBvkAttachSurface(addr native, cint(width), cint(height)) != 0
 
 proc rhiAttachVkSurface*(surface: uint64, width, height: int): bool =
@@ -147,24 +136,3 @@ proc rhiStats*(): RhiStats =
 
 proc rhiLastError*(): RhiError =
   cast[RhiError](cRhiLastError())
-
-proc uiFill*(cmds: ptr RhiCmd, index, maxCommands: int, x, y, w, h: int32,
-             rgb: uint32): int =
-  int(cRhiUiFill(cmds, cint(index), cint(maxCommands),
-                 cint(x), cint(y), cint(w), cint(h), rgb))
-
-proc uiBlend*(cmds: ptr RhiCmd, index, maxCommands: int, x, y, w, h: int32,
-              argb: uint32): int =
-  int(cRhiUiBlend(cmds, cint(index), cint(maxCommands),
-                  cint(x), cint(y), cint(w), cint(h), argb))
-
-proc uiText*(cmds: ptr RhiCmd, index, maxCommands: int, x, y: int32,
-             text: cstring, scale: int, argb: uint32): int =
-  int(cRhiUiText(cmds, cint(index), cint(maxCommands),
-                 cint(x), cint(y), text, cint(scale), argb))
-
-proc uiTextWidth*(text: cstring, scale: int): int =
-  int(cRhiUiTextWidth(text, cint(scale)))
-
-proc uiTextHeight*(scale: int): int =
-  int(cRhiUiTextHeight(cint(scale)))

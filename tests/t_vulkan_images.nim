@@ -11,7 +11,7 @@
 ##
 ## Coverage: a fill-only sky gradient, four textured atlas quads (one tinted),
 ## a constant-alpha quad, a cutout quad, a scissor clipping a quad, SpriteFont
-## text through rhiTextFont with a synthetic font, the shared src/ui.c
+## text through rhiTextFont with a synthetic font, the shared UI layer
 ## generators (fill + blend + baked-font text) driven through rhi_draw, a 2x2
 ## texel-format probe and a partial-alpha probe.
 ##
@@ -40,14 +40,14 @@ import bones_rhi
 import text
 import ref_raster
 
-{.compile: "../src/vk/stream.c".}
-{.compile: "../src/ui.c".}
+import rhi_vk_stream
+import rhi_ui except uiFill, uiBlend, uiText, uiTextWidth, uiTextHeight
 
 const
   RepoRoot = parentDir(parentDir(currentSourcePath()))
-  DeviceSrc = RepoRoot / "src" / "vk" / "device.c"
-  ## Checked at compile time: the device backend is owned by the UI lane and
-  ## may not exist yet.
+  DeviceSrc = RepoRoot / "src" / "rhi_vk_device.nim"
+  ## Checked at compile time: the Vulkan device backend is a Nim module now
+  ## (it used to be src/vk/device.c).
   HasDevice = staticExec("test -f '" & DeviceSrc & "' && echo 1 || echo 0")
     .strip == "1"
 
@@ -585,8 +585,8 @@ block sceneChecks:
 # --- 4. Vulkan comparison (skipped without the device backend) ------------
 
 when HasDevice:
-  {.compile: "../src/vk/device.c".}
-  {.compile: "../src/vk/present.c".}
+  import rhi_vk_device
+  import rhi_vk_present
   {.passL: "-lvulkan".}
 
   proc bvkInit(width, height: cint, arena: pointer,
@@ -697,4 +697,4 @@ when HasDevice:
     echo "t_vulkan_images: " & $scenes.len & " scenes match, max channel diff " &
       $worst & (if worstScene.len > 0: " (" & worstScene & ")" else: "")
 else:
-  echo "t_vulkan_images: SKIP Vulkan comparison (src/vk/device.c not in the tree yet)"
+  echo "t_vulkan_images: SKIP Vulkan comparison (src/rhi_vk_device.nim not in the tree)"

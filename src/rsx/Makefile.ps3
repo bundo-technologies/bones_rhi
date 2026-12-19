@@ -1,36 +1,21 @@
-# Build the bones_rhi RSX backend for the PS3 PPU and print its exported ABI.
+# Validate the bones_rhi RSX backend.
 #
-#   make -f src/rsx/Makefile.ps3          # compile both translation units
-#   make -f src/rsx/Makefile.ps3 symbols  # list the rhi_* entry points
-#   PS3DEV=/path/to/ps3dev make -f src/rsx/Makefile.ps3
+# The backend is Nim now (src/rhi_rsx.nim, with src/rhi_rsx_gcm.nim for the
+# PSL1GHT foreign declarations and src/rhi_rsx_shaders.nim for the embedded
+# shader blobs). There is no PPU translation unit left to compile here, so the
+# gate is a compile-only type check on the host:
 #
-# This does not link a game; it validates that the backend compiles cleanly
-# with the PPU toolchain and exposes exactly the contract ABI.
+#   make -f src/rsx/Makefile.ps3
+#
+# The real PPU build happens in the game's Nim build with the PSL1GHT
+# toolchain.
 
 HERE := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 
-PS3DEV ?= ../../../sources/ps3dev
-CC     := $(PS3DEV)/ppu/bin/powerpc64-ps3-elf-gcc
-NM     := $(PS3DEV)/ppu/bin/powerpc64-ps3-elf-nm
-OBJ    := $(HERE)/../../build/rsx
-CFLAGS := -mcpu=cell -mhard-float -fmodulo-sched -ffunction-sections \
-          -fdata-sections -O2 -g -Wall -Wextra -Werror \
-          -I$(PS3DEV)/ppu/include -I$(HERE) -I$(HERE)/../../bindings
-OBJS   := $(OBJ)/core.o $(OBJ)/ui.o
-SHARED := $(HERE)/../ui.c $(HERE)/../font_data.h
-
-all: $(OBJS)
-
-$(OBJ)/%.o: $(HERE)/%.c $(SHARED) $(HERE)/rhi_rsx.h $(HERE)/../../bindings/rhi.h | $(OBJ)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(OBJ):
-	mkdir -p $(OBJ)
-
-symbols: $(OBJS)
-	$(NM) -g --defined-only $(OBJS) | awk '$$2 ~ /^[TDB]$$/ { print $$3 }' | sort
+all:
+	nim check --hints:off --warnings:off --path:$(HERE)/.. $(HERE)/../rhi_rsx.nim
 
 clean:
-	rm -rf $(OBJ)
+	rm -rf $(HERE)/../../build/rsx
 
-.PHONY: all symbols clean
+.PHONY: all clean

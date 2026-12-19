@@ -23,29 +23,14 @@ task testvk, "Vulkan image tests against the ref raster (skips without a device)
        "--nimcache:build/nimcache-vk " &
        "-o:build/tests/t_vulkan_images tests/t_vulkan_images.nim"
 
-task testvkfresh, "Vulkan image tests with a clean cache (after editing C)":
-  ## Nim's cache does not always notice changes in the C files the test
-  ## compiles through {.compile.}, so a run can silently exercise the previous
-  ## device.c. Use this after touching src/vk or src/ui.c.
+task testvkfresh, "Vulkan image tests with a clean cache":
   exec "rm -rf build/nimcache-vk build/tests/t_vulkan_images"
   exec "nimble testvk"
 
-task swaptest, "Run the minimal X11 swapchain demo (skips without DISPLAY)":
+task testvkwindow, "Vulkan X11 present checks (skips without a presentable DISPLAY)":
   exec "mkdir -p build/tests"
-  exec "gcc -std=gnu11 -O2 -Isrc/vk tools/swap_demo.c src/vk/device.c " &
-       "-lX11 -lvulkan -lm -o build/tests/swap_demo"
-  exec "build/tests/swap_demo"
-
-task windowtestbuild, "Build the X11 window/present test (device + stream + present + ui)":
-  exec "mkdir -p build/tests"
-  exec "gcc -std=gnu11 -O2 -Wall -Wextra -Isrc/vk -Ibindings -Isrc " &
-       "tools/window_test.c src/vk/device.c src/vk/stream.c " &
-       "src/vk/present.c src/ui.c -lX11 -lvulkan -lm " &
-       "-o build/tests/window_test"
-
-task windowtest, "Run the X11 window/present test (skips without DISPLAY)":
-  exec "nimble windowtestbuild"
-  exec "build/tests/window_test"
+  exec "xvfb-run -a nim c -r --hints:off --warnings:off --path:src " &
+       "--nimcache:build/nimcache-vkw -o:build/tests/t_vk_window tests/t_vk_window.nim"
 
 task testabi, "Compile-time ABI checks only":
   exec "nim check --hints:off --warnings:off -d:bonesRhiNull --path:src tests/t_foundation.nim"

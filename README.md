@@ -26,21 +26,28 @@ are already Nim, and `docs/PORT_STATUS.md` tracks the rest.
 ## Layout
 
 ```
-src/bones_rhi.nim   public types, constants and API
-src/rhi_types.nim    shared 2D contract types (re-exported by bones_rhi)
-src/rhi_ui.nim      shared UI/text generators (Nim port of ui.c)
+src/bones_rhi.nim   public API and compile-time backend selection
+src/rhi_types.nim   shared 2D contract types (re-exported by bones_rhi)
+src/rhi_ui.nim      shared UI/text generators (exports the rhi_ui_* C ABI)
 src/font_data.nim   baked UI font as embedded data
 src/rhi_null.nim    headless backend (included by -d:bonesRhiNull)
-src/rhi_rsx.nim     RSX bindings (included by default)
-src/rhi_vulkan.nim  Vulkan 1.3 bindings (included by -d:bonesRhiVulkan)
+src/rhi_rsx.nim     PS3 RSX backend (included by default)
+src/rhi_rsx_gcm.nim     PSL1GHT GCM/RSX foreign declarations
+src/rhi_rsx_shaders.nim embedded RSX shader microcode
+src/rhi_vulkan.nim  Vulkan 2D backend API (included by -d:bonesRhiVulkan)
+src/rhi_vk_device.nim  Vulkan device, resources, frames, present
+src/rhi_vk_stream.nim  Vulkan command-stream translation
+src/rhi_vk_present.nim Vulkan headless present
+src/rhi_vk_api.nim     Vulkan foreign declarations
+src/rhi_vk_shaders.nim embedded SPIR-V
 src/text.nim        text layout for the shared SpriteFont path
 src/rhi_core.nim    core layer: handles, Nim API and the rhi_core_* C ABI
 src/rhi_gl.nim      OpenGL core backend (functions from a host callback)
-src/rsx/            C backend for the PS3 RSX (fork of ps3_rsx2d)
-src/vk/             C Vulkan backend: device/pipelines, stream, present
+src/rsx/            RSX shader sources/data and the compile-only Makefile
+src/vk/             Vulkan shader sources
 bindings/rhi.h      public 2D C ABI shared by the backends
 bindings/rhi_core.h public core C ABI (u32 handles, C enums)
-tests/              ABI and headless behaviour checks
+tests/              ABI, headless and backend behaviour checks
 docs/RHI_CONTRACT.md  the normative contract
 docs/PORT_STATUS.md   what is ported to Nim and what is pending
 ```
@@ -52,6 +59,8 @@ nimble test                 # headless 2D backend (host)
 nimble testui               # UI/text layer checks
 nimble testgl               # OpenGL core backend checks (Xvfb)
 nimble testvk               # Vulkan 2D image tests against the ref raster
+nimble testvkwindow         # Vulkan X11 present checks (skips without a
+                            # presentable DISPLAY; Xvfb has no DRI3 here)
 nim c -d:bonesRhiNull ...   # explicit headless selection
 ```
 
