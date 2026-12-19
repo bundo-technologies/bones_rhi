@@ -9,6 +9,14 @@ skipDirs      = @["build"]
 task test, "Run the headless ABI/behaviour checks":
   exec "nim c -r --hints:off --warnings:off -d:bonesRhiNull --path:src -o:build/tests/foundation tests/t_foundation.nim"
 
+task testui, "UI/text layer checks (Nim port of src/ui.c)":
+  exec "nim c -r --hints:off --warnings:off -d:bonesRhiNull --path:src -o:build/tests/t_ui tests/t_ui.nim"
+
+task testgl, "OpenGL core backend checks under Xvfb":
+  exec "mkdir -p build/tests"
+  exec "xvfb-run -a nim c -r --hints:off --warnings:off --path:src " &
+       "--nimcache:build/nimcache-gl -o:build/tests/t_gl tests/t_gl.nim"
+
 task testvk, "Vulkan image tests against the ref raster (skips without a device)":
   exec "mkdir -p build/tests"
   exec "nim c -r --hints:off --warnings:off -d:bonesRhiNull --path:src " &

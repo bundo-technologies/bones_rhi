@@ -6,7 +6,9 @@ that project's resource contract: a fixed command budget, fixed texture slots
 and no per-frame allocation.
 
 The public API is defined in Nim (`src/bones_rhi.nim`); backends implement it
-in C (RSX first, Vulkan later, plus a headless backend for tests).
+in Nim (RSX first, Vulkan later, plus a headless backend for tests). The
+C-to-Nim port is in progress: the shared UI layer and the OpenGL core backend
+are already Nim, and `docs/PORT_STATUS.md` tracks the rest.
 
 ## Design rules
 
@@ -25,27 +27,39 @@ in C (RSX first, Vulkan later, plus a headless backend for tests).
 
 ```
 src/bones_rhi.nim   public types, constants and API
+src/rhi_types.nim    shared 2D contract types (re-exported by bones_rhi)
+src/rhi_ui.nim      shared UI/text generators (Nim port of ui.c)
+src/font_data.nim   baked UI font as embedded data
 src/rhi_null.nim    headless backend (included by -d:bonesRhiNull)
 src/rhi_rsx.nim     RSX bindings (included by default)
 src/rhi_vulkan.nim  Vulkan 1.3 bindings (included by -d:bonesRhiVulkan)
 src/text.nim        text layout for the shared SpriteFont path
+src/rhi_core.nim    core layer: handles, Nim API and the rhi_core_* C ABI
+src/rhi_gl.nim      OpenGL core backend (functions from a host callback)
 src/rsx/            C backend for the PS3 RSX (fork of ps3_rsx2d)
 src/vk/             C Vulkan backend: device/pipelines, stream, present
-bindings/rhi.h      public C ABI shared by the backends
+bindings/rhi.h      public 2D C ABI shared by the backends
+bindings/rhi_core.h public core C ABI (u32 handles, C enums)
 tests/              ABI and headless behaviour checks
 docs/RHI_CONTRACT.md  the normative contract
+docs/PORT_STATUS.md   what is ported to Nim and what is pending
 ```
 
 ## Build
 
 ```
-nimble test                 # headless backend (host)
+nimble test                 # headless 2D backend (host)
+nimble testui               # UI/text layer checks
+nimble testgl               # OpenGL core backend checks (Xvfb)
+nimble testvk               # Vulkan 2D image tests against the ref raster
 nim c -d:bonesRhiNull ...   # explicit headless selection
 ```
 
 ## Documents
 
 - `docs/RHI_CONTRACT.md` — normative behaviour, binding on every backend.
+- `docs/PORT_STATUS.md` — state of the C-to-Nim port: what landed, gates, and
+  what is still pending.
 - `docs/3D_PLAN.md` — the planned 3D core: RSX as the floor, resource handles,
   new opcodes, the material library, phases and non-goals. Planned only; the
   shipped 2D contract is unaffected.
