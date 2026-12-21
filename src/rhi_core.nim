@@ -169,6 +169,7 @@ type
     blendMode*: BlendMode
     colorFormat*: Format
     depthFormat*: Format
+    sampleCount*: uint32       ## pipeline rasterization samples (0 = 1)
     descriptorBindings*: seq[DescriptorBinding]
 
   Viewport* = object
@@ -587,6 +588,7 @@ type
     colorFormat*, depthFormat*: cint
     descriptorBindingCount*: uint32
     descriptorBindings*: ptr RhiCoreDescriptorBinding
+    sampleCount*: uint32
 
   RhiCoreViewport* {.bycopy.} = object
     x*, y*, width*, height*, minDepth*, maxDepth*: float32
@@ -683,6 +685,7 @@ proc toPipelineDesc(s: RhiCorePipelineDesc): PipelineDesc =
   result.blendMode = toBlend(s.blendMode)
   result.colorFormat = toFormat(s.colorFormat)
   result.depthFormat = toFormat(s.depthFormat)
+  result.sampleCount = s.sampleCount
   if s.descriptorBindings != nil:
     let bindings = cast[ptr UncheckedArray[RhiCoreDescriptorBinding]](
       s.descriptorBindings)

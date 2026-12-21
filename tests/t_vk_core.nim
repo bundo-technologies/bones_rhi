@@ -95,10 +95,12 @@ doAssert resolve(target)
 let color = colorTexture(target)
 doAssert uint32(color) != 0
 
-# The Vulkan backend keeps the engine's limitation: no multisampled resolve.
-doAssert uint32(createRenderTarget(device, RenderTargetDesc(
-  width: 4, height: 4, colorFormat: fmtR8G8B8A8Unorm,
-  depthFormat: fmtUndefined, sampleCount: 4))) == 0
+# Multisampled targets are resolved into a single-sampled texture (B1).
+let msaaTarget = createRenderTarget(device, RenderTargetDesc(
+  width: Size, height: Size, colorFormat: fmtR8G8B8A8Unorm,
+  depthFormat: fmtUndefined, sampleCount: 4))
+doAssert uint32(msaaTarget) != 0
+doAssert renderTargetDesc(msaaTarget).sampleCount == 4
 
 let list = createCommandList(device)
 doAssert uint32(list) != 0
@@ -126,9 +128,70 @@ doAssert abs(int(pixels[center + 1]) - 128) <= 1, "G=" & $pixels[center + 1]
 doAssert abs(int(pixels[center + 2]) - 64) <= 1, "B=" & $pixels[center + 2]
 doAssert pixels[center + 3] == 255
 
+# The same scene into the 4x target, then resolve and read the resolve image.
+let msaaColor = colorTexture(msaaTarget)
+let msaaResolve = resolveTexture(msaaTarget)
+doAssert uint32(msaaResolve) != 0
+cmdBegin(list)
+cmdBeginPass(list, RenderPassDesc(
+  colorTarget: msaaColor, colorLoadOp: loClear, colorStoreOp: soStore,
+  depthLoadOp: loDontCare, depthStoreOp: soDontCare,
+  clear: ClearValue(r: 0, g: 0, b: 0, a: 1)))
+cmdBindPipeline(list, pipeline)
+cmdBindVertexBuffer(list, vertexBuffer)
+cmdBindIndexBuffer(list, indexBuffer)
+cmdBindUniformBuffer(list, 0, uniformBuffer, 0, uint64(sizeof(tint)))
+cmdBindTexture(list, 1, texture)
+cmdDrawIndexed(list, 3)
+cmdEndPass(list)
+cmdEnd(list)
+submit(device, list)
+doAssert resolve(msaaTarget)
+var msaaPixels: array[Size * Size * 4, uint8]
+doAssert readTexture(device, msaaResolve, addr msaaPixels[0], msaaPixels.len)
+doAssert abs(int(msaaPixels[center]) - 255) <= 1
+doAssert abs(int(msaaPixels[center + 1]) - 128) <= 1
+doAssert abs(int(msaaPixels[center + 2]) - 64) <= 1
+
+# Sampling a render target read back earlier: the colour texture is in an
+# attachment layout, so binding it must transition it to shader-readable.
+let sampledTarget = createRenderTarget(device, RenderTargetDesc(
+  width: Size, height: Size, colorFormat: fmtR8G8B8A8Unorm,
+  depthFormat: fmtUndefined, sampleCount: 4))
+doAssert uint32(sampledTarget) != 0
+let sampledColor = colorTexture(sampledTarget)
+let sampledResolve = resolveTexture(sampledTarget)
+var whiteTint = [1.0'f32, 1.0, 1.0, 1.0]
+let whiteUniform = createBuffer(device, BufferDesc(
+  size: uint64(sizeof(whiteTint)), usage: buUniform), addr whiteTint[0])
+cmdBegin(list)
+cmdBeginPass(list, RenderPassDesc(
+  colorTarget: sampledColor, colorLoadOp: loClear, colorStoreOp: soStore,
+  depthLoadOp: loDontCare, depthStoreOp: soDontCare,
+  clear: ClearValue(r: 0, g: 0, b: 0, a: 1)))
+cmdBindPipeline(list, pipeline)
+cmdBindVertexBuffer(list, vertexBuffer)
+cmdBindIndexBuffer(list, indexBuffer)
+cmdBindUniformBuffer(list, 0, whiteUniform, 0, uint64(sizeof(whiteTint)))
+cmdBindTexture(list, 1, color)
+cmdDrawIndexed(list, 3)
+cmdEndPass(list)
+cmdEnd(list)
+submit(device, list)
+doAssert resolve(sampledTarget)
+var sampledPixels: array[Size * Size * 4, uint8]
+doAssert readTexture(device, sampledResolve, addr sampledPixels[0],
+                     sampledPixels.len)
+doAssert abs(int(sampledPixels[center]) - 255) <= 1
+doAssert abs(int(sampledPixels[center + 1]) - 128) <= 1
+doAssert abs(int(sampledPixels[center + 2]) - 64) <= 1
+
 waitIdle(device)
 destroyCommandList(list)
 destroyRenderTarget(target)
+destroyRenderTarget(msaaTarget)
+destroyRenderTarget(sampledTarget)
+destroyBuffer(whiteUniform)
 destroyPipeline(pipeline)
 destroyShader(vertexShader)
 destroyShader(fragmentShader)

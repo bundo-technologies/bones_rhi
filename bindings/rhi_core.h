@@ -211,6 +211,8 @@ typedef struct RhiCorePipelineDesc {
   RhiFormat depthFormat;
   uint32_t descriptorBindingCount;
   const RhiCoreDescriptorBinding *descriptorBindings;
+  /* Appended to the initial ABI: rasterization samples, 0 means 1. */
+  uint32_t sampleCount;
 } RhiCorePipelineDesc;
 
 typedef struct RhiCoreViewport {

@@ -180,8 +180,10 @@ type
     sampler: VkSampler
     aspect: uint32
     layout: cint
+    samples: uint32
 
   VkCoreRenderTarget = ref object of CoreRenderTarget
+    device: VkCoreDevice
     color: CoreTexture
     depth: CoreTexture
     resolve: CoreTexture
@@ -219,6 +221,8 @@ type
     ready: bool
     uniformBindings: seq[UniformBinding]
     textureBindings: seq[TextureBinding]
+    passColor: VkCoreTexture
+    passDepth: VkCoreTexture
 
 # ---------------------------------------------------------------------------
 # Device
@@ -417,8 +421,8 @@ method createTexture*(d: VkCoreDevice, desc: TextureDesc,
      (desc.sampleCount > 1 and
       (desc.sampleCount and (desc.sampleCount - 1)) != 0):
     return nil
-  if desc.sampleCount > 1:
-    logVulkan("multisampled textures are not implemented in the Vulkan core backend")
+  if desc.sampleCount > 1 and initialData != nil:
+    logVulkan("multisampled textures cannot be uploaded")
     return nil
   var format: VkFormat
   var aspect: uint32
@@ -444,7 +448,7 @@ method createTexture*(d: VkCoreDevice, desc: TextureDesc,
   imageInfo.extent.depth = 1
   imageInfo.mipLevels = 1
   imageInfo.arrayLayers = 1
-  imageInfo.samples = VK_SAMPLE_COUNT_1_BIT
+  imageInfo.samples = cint(desc.sampleCount)
   imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL
   imageInfo.usage = usage
   imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE
@@ -493,37 +497,39 @@ method createTexture*(d: VkCoreDevice, desc: TextureDesc,
     vkFreeMemory(bvkDeviceHandle(), memory, nil)
     return nil
 
-  var samplerInfo: VkSamplerCreateInfo
-  samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO
-  samplerInfo.magFilter =
-    if desc.magFilter == fNearest: cint(VK_FILTER_NEAREST) else: cint(VK_FILTER_LINEAR)
-  samplerInfo.minFilter =
-    if desc.minFilter == fNearest: cint(VK_FILTER_NEAREST) else: cint(VK_FILTER_LINEAR)
-  samplerInfo.addressModeU =
-    if desc.wrap == wmRepeat: cint(VK_SAMPLER_ADDRESS_MODE_REPEAT)
-    else: cint(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-  samplerInfo.addressModeV = samplerInfo.addressModeU
-  samplerInfo.addressModeW = samplerInfo.addressModeU
-  samplerInfo.anisotropyEnable = uint32(VK_FALSE)
-  samplerInfo.maxAnisotropy = 1.0'f32
-  samplerInfo.borderColor = cint(VK_BORDER_COLOR_INT_OPAQUE_BLACK)
-  samplerInfo.unnormalizedCoordinates = uint32(VK_FALSE)
-  samplerInfo.compareEnable = uint32(VK_FALSE)
-  samplerInfo.compareOp = cint(VK_COMPARE_OP_ALWAYS)
-  samplerInfo.mipmapMode = cint(VK_SAMPLER_MIPMAP_MODE_LINEAR)
-  samplerInfo.maxLod = 0.0'f32
   var sampler: VkSampler
-  if vkCreateSampler(bvkDeviceHandle(), addr samplerInfo, nil, addr sampler) !=
-       VK_SUCCESS:
-    logVulkan("vkCreateSampler failed")
-    vkDestroyImageView(bvkDeviceHandle(), view, nil)
-    vkDestroyImage(bvkDeviceHandle(), image, nil)
-    vkFreeMemory(bvkDeviceHandle(), memory, nil)
-    return nil
+  if desc.sampleCount <= 1:
+    var samplerInfo: VkSamplerCreateInfo
+    samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO
+    samplerInfo.magFilter =
+      if desc.magFilter == fNearest: cint(VK_FILTER_NEAREST) else: cint(VK_FILTER_LINEAR)
+    samplerInfo.minFilter =
+      if desc.minFilter == fNearest: cint(VK_FILTER_NEAREST) else: cint(VK_FILTER_LINEAR)
+    samplerInfo.addressModeU =
+      if desc.wrap == wmRepeat: cint(VK_SAMPLER_ADDRESS_MODE_REPEAT)
+      else: cint(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+    samplerInfo.addressModeV = samplerInfo.addressModeU
+    samplerInfo.addressModeW = samplerInfo.addressModeU
+    samplerInfo.anisotropyEnable = uint32(VK_FALSE)
+    samplerInfo.maxAnisotropy = 1.0'f32
+    samplerInfo.borderColor = cint(VK_BORDER_COLOR_INT_OPAQUE_BLACK)
+    samplerInfo.unnormalizedCoordinates = uint32(VK_FALSE)
+    samplerInfo.compareEnable = uint32(VK_FALSE)
+    samplerInfo.compareOp = cint(VK_COMPARE_OP_ALWAYS)
+    samplerInfo.mipmapMode = cint(VK_SAMPLER_MIPMAP_MODE_LINEAR)
+    samplerInfo.maxLod = 0.0'f32
+    if vkCreateSampler(bvkDeviceHandle(), addr samplerInfo, nil,
+                       addr sampler) != VK_SUCCESS:
+      logVulkan("vkCreateSampler failed")
+      vkDestroyImageView(bvkDeviceHandle(), view, nil)
+      vkDestroyImage(bvkDeviceHandle(), image, nil)
+      vkFreeMemory(bvkDeviceHandle(), memory, nil)
+      return nil
 
   result = VkCoreTexture(image: image, memory: memory, view: view,
                          sampler: sampler, aspect: aspect,
-                         layout: cint(VK_IMAGE_LAYOUT_UNDEFINED))
+                         layout: cint(VK_IMAGE_LAYOUT_UNDEFINED),
+                         samples: desc.sampleCount)
   result.desc = desc
   if initialData != nil and not uploadTexture(d, VkCoreTexture(result),
                                              initialData):
@@ -539,31 +545,78 @@ method textureNative*(t: VkCoreTexture): uint = cast[uint](t.image)
 
 method createRenderTarget*(d: VkCoreDevice,
                            desc: RenderTargetDesc): CoreRenderTarget =
-  if desc.width == 0 or desc.height == 0 or desc.sampleCount != 1:
-    # Multisampled resolve is not implemented; the OpenGL backend handles the
-    # camera's MSAA targets.
+  if desc.width == 0 or desc.height == 0 or desc.sampleCount == 0 or
+     (desc.sampleCount > 1 and
+      (desc.sampleCount and (desc.sampleCount - 1)) != 0):
     return nil
   var colorDesc = TextureDesc(
     width: desc.width, height: desc.height, format: desc.colorFormat,
-    usage: uint32(tuRenderTarget) or uint32(tuSampled), sampleCount: 1,
-    debugName: desc.debugName)
+    usage: uint32(tuRenderTarget) or uint32(tuSampled),
+    sampleCount: desc.sampleCount, debugName: desc.debugName)
   let color = d.createTexture(colorDesc, nil)
   if color == nil: return nil
   var depth: CoreTexture
   if desc.depthFormat != fmtUndefined:
     var depthDesc = TextureDesc(
       width: desc.width, height: desc.height, format: desc.depthFormat,
-      usage: uint32(tuDepthStencil), sampleCount: 1, debugName: desc.debugName)
+      usage: uint32(tuDepthStencil), sampleCount: desc.sampleCount,
+      debugName: desc.debugName)
     depth = d.createTexture(depthDesc, nil)
     if depth == nil: return nil
-  result = VkCoreRenderTarget(color: color, depth: depth)
+  var resolve: CoreTexture
+  if desc.sampleCount > 1:
+    var resolveDesc = colorDesc
+    resolveDesc.sampleCount = 1
+    resolve = d.createTexture(resolveDesc, nil)
+    if resolve == nil: return nil
+  result = VkCoreRenderTarget(device: d, color: color, depth: depth,
+                             resolve: resolve)
   result.desc = desc
 
 method rtDesc*(t: VkCoreRenderTarget): RenderTargetDesc = t.desc
 method rtColor*(t: VkCoreRenderTarget): CoreTexture = t.color
 method rtDepth*(t: VkCoreRenderTarget): CoreTexture = t.depth
 method rtResolve*(t: VkCoreRenderTarget): CoreTexture = t.resolve
-method rtResolveNow*(t: VkCoreRenderTarget): bool = t.desc.sampleCount <= 1
+method rtResolveNow*(t: VkCoreRenderTarget): bool =
+  ## Resolves the multisampled colour attachment into the single-sampled one.
+  if t.desc.sampleCount <= 1:
+    return true
+  let color = VkCoreTexture(t.color)
+  let resolveTexture = VkCoreTexture(t.resolve)
+  if color == nil or resolveTexture == nil:
+    return false
+  let d = t.device
+  if d == nil:
+    return false
+  result = immediateSubmit(d, proc(cmd: VkCommandBuffer) =
+    transitionImage(cmd, color.image, color.aspect, color.layout,
+                    cint(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
+                    uint32(VK_ACCESS_MEMORY_WRITE_BIT),
+                    uint32(VK_ACCESS_TRANSFER_READ_BIT))
+    transitionImage(cmd, resolveTexture.image, resolveTexture.aspect,
+                    resolveTexture.layout,
+                    cint(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+                    uint32(VK_ACCESS_MEMORY_WRITE_BIT),
+                    uint32(VK_ACCESS_TRANSFER_WRITE_BIT))
+    var region: VkImageResolve
+    region.srcSubresource.aspectMask = color.aspect
+    region.srcSubresource.layerCount = 1
+    region.dstSubresource.aspectMask = resolveTexture.aspect
+    region.dstSubresource.layerCount = 1
+    region.extent.width = t.desc.width
+    region.extent.height = t.desc.height
+    region.extent.depth = 1
+    vkCmdResolveImage(cmd, color.image, cint(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
+                      resolveTexture.image,
+                      cint(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), 1,
+                      addr region)
+    transitionImage(cmd, resolveTexture.image, resolveTexture.aspect,
+                    cint(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+                    cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                    uint32(VK_ACCESS_TRANSFER_WRITE_BIT),
+                    uint32(VK_ACCESS_SHADER_READ_BIT)))
+  color.layout = cint(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+  resolveTexture.layout = cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
 
 # ---------------------------------------------------------------------------
 # Shaders and pipelines
@@ -707,7 +760,8 @@ method createPipeline*(d: VkCoreDevice, desc: PipelineDesc): CorePipeline =
   var multisample: VkPipelineMultisampleStateCreateInfo
   multisample.sType =
     VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO
-  multisample.rasterizationSamples = cint(VK_SAMPLE_COUNT_1_BIT)
+  multisample.rasterizationSamples =
+    cint(if desc.sampleCount > 1: desc.sampleCount else: 1)
   multisample.sampleShadingEnable = uint32(VK_FALSE)
   multisample.minSampleShading = 1.0'f32
 
@@ -828,6 +882,8 @@ method cmdBegin*(cl: VkCoreCommandList) =
   cl.pipeline = nil
   cl.vertexBuffer = nil
   cl.indexBuffer = nil
+  cl.passColor = nil
+  cl.passDepth = nil
   cl.inPass = false
   cl.ready = false
   var beginInfo: VkCommandBufferBeginInfo
@@ -874,8 +930,10 @@ method cmdBeginPass*(cl: VkCoreCommandList, desc: RenderPassDesc) =
 
   var depthAttachment: VkRenderingAttachmentInfo
   var hasDepth = false
+  var depthObject: CoreTexture
   if uint32(desc.depthTarget) != 0:
     let depth = VkCoreTexture(textureObject(desc.depthTarget))
+    depthObject = depth
     if depth != nil:
       transitionImage(cl.commandBuffer, depth.image, depth.aspect,
                       depth.layout,
@@ -908,6 +966,8 @@ method cmdBeginPass*(cl: VkCoreCommandList, desc: RenderPassDesc) =
   if hasDepth:
     renderingInfo.pDepthAttachment = addr depthAttachment
   vkCmdBeginRendering(cl.commandBuffer, addr renderingInfo)
+  cl.passColor = color
+  cl.passDepth = if hasDepth: VkCoreTexture(depthObject) else: nil
   cl.inPass = true
   var viewport: Viewport
   viewport.width = float32(color.desc.width)
@@ -918,6 +978,8 @@ method cmdBeginPass*(cl: VkCoreCommandList, desc: RenderPassDesc) =
 method cmdEndPass*(cl: VkCoreCommandList) =
   if not cl.recording or not cl.inPass: return
   vkCmdEndRendering(cl.commandBuffer)
+  cl.passColor = nil
+  cl.passDepth = nil
   cl.inPass = false
 
 method cmdSetViewport*(cl: VkCoreCommandList, viewport: Viewport) =
@@ -1018,10 +1080,20 @@ proc bindDescriptors(cl: VkCoreCommandList): bool =
           break
       if textureBinding == nil or textureBinding.texture == nil:
         return false
-      if textureBinding.texture.layout !=
-           cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL):
-        logVulkan("Bound texture is not in a shader-readable layout")
-        return false
+      let bound = textureBinding.texture
+      if bound.layout != cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL):
+        # A render target or depth texture sampled by a later pass: transition
+        # it away from its attachment layout, unless it is an attachment of
+        # the pass being recorded.
+        if bound == cl.passColor or bound == cl.passDepth:
+          logVulkan("Cannot sample the pass's own attachment")
+          return false
+        transitionImage(cl.commandBuffer, bound.image, bound.aspect,
+                        bound.layout,
+                        cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                        uint32(VK_ACCESS_MEMORY_WRITE_BIT),
+                        uint32(VK_ACCESS_SHADER_READ_BIT))
+        bound.layout = cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
       var imageInfo: VkDescriptorImageInfo
       imageInfo.sampler = textureBinding.texture.sampler
       imageInfo.imageView = textureBinding.texture.view
@@ -1095,7 +1167,7 @@ method readTexture*(d: VkCoreDevice, t: CoreTexture, outData: pointer,
                     outSize: int): bool =
   let texture = VkCoreTexture(t)
   if texture == nil or texture.desc.format != fmtR8G8B8A8Unorm or
-     outData == nil:
+     texture.samples > 1 or outData == nil:
     return false
   let bytes = int(texture.desc.width) * int(texture.desc.height) * 4
   if outSize < bytes:

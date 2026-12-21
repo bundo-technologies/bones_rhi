@@ -732,6 +732,14 @@ type
     dstSubresource*: VkImageSubresourceLayers
     dstOffsets*: array[2, VkOffset3D]
 
+  VkImageResolve* {.importc: "VkImageResolve", header: "<vulkan/vulkan.h>",
+    bycopy.} = object
+    srcSubresource*: VkImageSubresourceLayers
+    srcOffset*: VkOffset3D
+    dstSubresource*: VkImageSubresourceLayers
+    dstOffset*: VkOffset3D
+    extent*: VkExtent3D
+
   VkClearColorValue* {.importc: "VkClearColorValue",
     header: "<vulkan/vulkan.h>", union.} = object
     float32*: array[4, cfloat]
@@ -1312,6 +1320,10 @@ proc vkCmdDraw*(command: VkCommandBuffer, vertexCount: uint32,
                instanceCount: uint32, firstVertex: uint32,
                firstInstance: uint32)
   {.importc: "vkCmdDraw", header: "<vulkan/vulkan.h>", cdecl.}
+proc vkCmdResolveImage*(command: VkCommandBuffer, src: VkImage,
+                        srcLayout: cint, dst: VkImage, dstLayout: cint,
+                        regionCount: uint32, regions: ptr VkImageResolve)
+  {.importc: "vkCmdResolveImage", header: "<vulkan/vulkan.h>", cdecl.}
 proc vkCmdBlitImage*(command: VkCommandBuffer, src: VkImage, srcLayout: cint,
                     dst: VkImage, dstLayout: cint, regionCount: uint32,
                     regions: ptr VkImageBlit, filter: cint)
