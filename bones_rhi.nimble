@@ -12,6 +12,16 @@ task test, "Run the headless ABI/behaviour checks":
 task testui, "UI/text layer checks (Nim port of src/ui.c)":
   exec "nim c -r --hints:off --warnings:off -d:bonesRhiNull --path:src -o:build/tests/t_ui tests/t_ui.nim"
 
+task testshader, "Shader abstraction, material library and RSX container checks":
+  exec "mkdir -p build/tests"
+  exec "nim c -r --hints:off --warnings:off -d:bonesRhiNull --path:src " &
+       "-o:build/tests/t_shader tests/t_shader.nim"
+
+task cookshaders, "Regenerate the embedded material SPIR-V (needs glslc)":
+  exec "mkdir -p build/tools"
+  exec "nim c -r --hints:off --warnings:off --path:src " &
+       "-o:build/tools/cook_shaders tools/cook_shaders.nim --materials"
+
 task testgl, "OpenGL core backend checks under Xvfb":
   exec "mkdir -p build/tests"
   exec "xvfb-run -a nim c -r --hints:off --warnings:off --path:src " &
