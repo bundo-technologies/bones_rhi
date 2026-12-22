@@ -1336,6 +1336,17 @@ method updateBuffer*(d: RsxCoreDevice, b: CoreBuffer, data: pointer,
   copyMem(offsetPtr(cast[ptr U8](buf.mapped), int(offset)), data, int(size))
   syncRange(offsetPtr(cast[ptr U8](buf.mapped), int(offset)), U32(size))
 
+method releaseBuffer*(b: RsxCoreBuffer) =
+  if b != nil and b.mem != nil:
+    rsxFree(b.mem)
+    b.mem = nil
+    b.mapped = nil
+
+method releaseTexture*(t: RsxCoreTexture) =
+  if t != nil and t.mem != nil:
+    rsxFree(t.mem)
+    t.mem = nil
+
 method bufferSize*(b: RsxCoreBuffer): uint64 = b.size
 method bufferNative*(b: RsxCoreBuffer): uint = cast[uint](b.offset)
 

@@ -369,6 +369,53 @@ method updateBuffer*(d: VkCoreDevice, b: CoreBuffer, data: pointer,
     return
   copyMem(offsetPtr(cast[ptr uint8](buffer.mapped), int(offset)), data, int(size))
 
+method releaseBuffer*(b: VkCoreBuffer) =
+  if b == nil:
+    return
+  if b.mapped != nil:
+    vkUnmapMemory(bvkDeviceHandle(), b.memory)
+    b.mapped = nil
+  if b.buffer != nil:
+    vkDestroyBuffer(bvkDeviceHandle(), b.buffer, nil)
+    b.buffer = nil
+  if b.memory != nil:
+    vkFreeMemory(bvkDeviceHandle(), b.memory, nil)
+    b.memory = nil
+
+proc destroyTexture(t: VkCoreTexture)
+
+method releaseTexture*(t: VkCoreTexture) =
+  destroyTexture(t)
+
+method releaseShader*(s: VkCoreShader) =
+  if s != nil and s.module != nil:
+    vkDestroyShaderModule(bvkDeviceHandle(), s.module, nil)
+    s.module = nil
+
+method releasePipeline*(p: VkCorePipeline) =
+  if p == nil:
+    return
+  if p.pipeline != nil:
+    vkDestroyPipeline(bvkDeviceHandle(), p.pipeline, nil)
+    p.pipeline = nil
+  if p.layout != nil:
+    vkDestroyPipelineLayout(bvkDeviceHandle(), p.layout, nil)
+    p.layout = nil
+  for i in 0 ..< p.setCount:
+    if p.setLayouts[i] != nil:
+      vkDestroyDescriptorSetLayout(bvkDeviceHandle(), p.setLayouts[i], nil)
+      p.setLayouts[i] = nil
+
+method releaseCommandList*(cl: VkCoreCommandList) =
+  if cl == nil:
+    return
+  if cl.descriptorPool != nil:
+    vkDestroyDescriptorPool(bvkDeviceHandle(), cl.descriptorPool, nil)
+    cl.descriptorPool = nil
+  if cl.pool != nil:
+    vkDestroyCommandPool(bvkDeviceHandle(), cl.pool, nil)
+    cl.pool = nil
+
 method bufferSize*(b: VkCoreBuffer): uint64 = b.size
 method bufferNative*(b: VkCoreBuffer): uint = cast[uint](b.buffer)
 

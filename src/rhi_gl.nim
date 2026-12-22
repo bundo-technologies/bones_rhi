@@ -179,6 +179,11 @@ type
     bindBufferBase: proc(target: uint32, index: uint32, buffer: uint32) {.cdecl.}
 
 var gGl: GlApi
+## Counts persistent GL objects (buffers, textures, framebuffers, shaders,
+## programs, VAOs) so the release regression can assert a balanced lifecycle.
+var gLiveObjects = 0
+
+proc glLiveObjectCount*(): int = gLiveObjects
 
 proc loaderMissing(name: string) =
   stderr.writeLine("[bones_rhi/gl] missing GL entry point: " & name)
@@ -375,6 +380,53 @@ proc destroyGlTexture(t: GlTexture) =
     var id = t.id
     gGl.deleteTextures(1, addr id)
     t.id = 0
+    dec gLiveObjects
+
+method releaseBuffer*(b: GlBuffer) =
+  if b != nil and b.id != 0:
+    var id = b.id
+    gGl.deleteBuffers(1, addr id)
+    b.id = 0
+    dec gLiveObjects
+
+method releaseTexture*(t: GlTexture) =
+  destroyGlTexture(t)
+
+method releaseShader*(s: GlShader) =
+  if s != nil and s.id != 0:
+    gGl.deleteShader(s.id)
+    s.id = 0
+    dec gLiveObjects
+
+method releasePipeline*(p: GlPipeline) =
+  if p != nil and p.program != 0:
+    gGl.deleteProgram(p.program)
+    p.program = 0
+    dec gLiveObjects
+
+method releaseRenderTarget*(t: GlRenderTarget) =
+  if t == nil:
+    return
+  if t.framebuffer != 0:
+    gGl.deleteFramebuffers(1, addr t.framebuffer)
+    t.framebuffer = 0
+    dec gLiveObjects
+  if t.resolveFramebuffer != 0:
+    gGl.deleteFramebuffers(1, addr t.resolveFramebuffer)
+    t.resolveFramebuffer = 0
+    dec gLiveObjects
+
+method releaseCommandList*(cl: GlCommandList) =
+  if cl == nil:
+    return
+  if cl.vao != 0:
+    gGl.deleteVertexArrays(1, addr cl.vao)
+    cl.vao = 0
+    dec gLiveObjects
+  if cl.passFramebuffer != 0:
+    gGl.deleteFramebuffers(1, addr cl.passFramebuffer)
+    cl.passFramebuffer = 0
+    dec gLiveObjects
 
 # ---------------------------------------------------------------------------
 # Device
@@ -402,6 +454,7 @@ method createBuffer*(d: GlDevice, desc: BufferDesc,
   var id: uint32
   gGl.genBuffers(1, addr id)
   if id == 0: return nil
+  inc gLiveObjects
   let target = case desc.usage
     of buIndex: GL_ELEMENT_ARRAY_BUFFER
     of buUniform: GL_UNIFORM_BUFFER
@@ -434,6 +487,7 @@ method createTexture*(d: GlDevice, desc: TextureDesc,
   var id: uint32
   gGl.genTextures(1, addr id)
   if id == 0: return nil
+  inc gLiveObjects
   let target = if samples > 1: GL_TEXTURE_2D_MULTISAMPLE else: GL_TEXTURE_2D
   gGl.bindTexture(target, id)
   if samples > 1:
@@ -491,6 +545,7 @@ method createRenderTarget*(d: GlDevice,
   var framebuffer: uint32
   gGl.genFramebuffers(1, addr framebuffer)
   if framebuffer == 0: return nil
+  inc gLiveObjects
   gGl.bindFramebuffer(GL_FRAMEBUFFER, framebuffer)
   gGl.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                           attachmentTarget, color.id, 0)
@@ -509,6 +564,7 @@ method createRenderTarget*(d: GlDevice,
     if resolveFramebuffer == 0:
       gGl.bindFramebuffer(GL_FRAMEBUFFER, 0)
       return nil
+    inc gLiveObjects
     gGl.bindFramebuffer(GL_FRAMEBUFFER, resolveFramebuffer)
     gGl.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                             GL_TEXTURE_2D, resolve.id, 0)
@@ -530,6 +586,7 @@ method createShader*(d: GlDevice, desc: ShaderDesc): CoreShader =
   let stage = toGlStage(desc.stage)
   let id = gGl.createShader(stage)
   if id == 0: return nil
+  inc gLiveObjects
   var source = cstring(desc.glslSource)
   gGl.shaderSource(id, 1, addr source, nil)
   gGl.compileShader(id)
@@ -547,6 +604,7 @@ method createPipeline*(d: GlDevice, desc: PipelineDesc): CorePipeline =
     return nil
   let program = gGl.createProgram()
   if program == 0: return nil
+  inc gLiveObjects
   gGl.attachShader(program, vertex.id)
   gGl.attachShader(program, fragment.id)
   gGl.linkProgram(program)
@@ -629,6 +687,7 @@ method shaderStage*(s: GlShader): ShaderStage = s.stage
 method cmdBegin*(cl: GlCommandList) =
   if cl.vao == 0:
     gGl.genVertexArrays(1, addr cl.vao)
+    inc gLiveObjects
   gGl.bindVertexArray(cl.vao)
 
 method cmdEnd*(cl: GlCommandList) =
@@ -648,6 +707,7 @@ method cmdBeginPass*(cl: GlCommandList, desc: RenderPassDesc) =
       return
     if cl.passFramebuffer == 0:
       gGl.genFramebuffers(1, addr cl.passFramebuffer)
+      inc gLiveObjects
     gGl.bindFramebuffer(GL_FRAMEBUFFER, cl.passFramebuffer)
     var drawBuffers: array[4, uint32]
     for i, target in targets:

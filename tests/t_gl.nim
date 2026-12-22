@@ -86,6 +86,11 @@ const
 proc loader(user: pointer, name: cstring): pointer {.cdecl.} =
   glXGetProcAddressARB(name)
 
+# Core GL entry points for the release regression (the library does not link
+# GL; the test does).
+proc glIsBuffer(buffer: uint32): uint8 {.importc, cdecl.}
+proc glIsTexture(texture: uint32): uint8 {.importc, cdecl.}
+
 let display = XOpenDisplay(nil)
 if display == nil:
   echo "t_gl: SKIP (no DISPLAY)"
@@ -227,6 +232,46 @@ doAssert uint32(plain) != 0
 doAssert renderTargetDesc(plain).sampleCount == 1
 doAssert resolve(plain)
 doAssert uint32(depthTexture(plain)) != 0
+
+# --- resource release: N create/destroy cycles must be balanced -------------
+block resourceRelease:
+  let liveBefore = glLiveObjectCount()
+  for i in 0 ..< 8:
+    let b = createBuffer(device, BufferDesc(size: 64, usage: buVertex))
+    doAssert uint32(b) != 0
+    let nativeBuffer = bufferNative(b)
+    doAssert nativeBuffer != 0
+    doAssert glIsBuffer(uint32(nativeBuffer)) != 0
+    destroyBuffer(b)
+    doAssert glIsBuffer(uint32(nativeBuffer)) == 0
+
+    let tex = createTexture(device, TextureDesc(
+      width: 4, height: 4, format: fmtR8G8B8A8Unorm, usage: uint32(tuSampled),
+      sampleCount: 1))
+    doAssert uint32(tex) != 0
+    let nativeTexture = textureNative(tex)
+    doAssert glIsTexture(uint32(nativeTexture)) != 0
+    destroyTexture(tex)
+    doAssert glIsTexture(uint32(nativeTexture)) == 0
+
+    let rt = createRenderTarget(device, RenderTargetDesc(
+      width: 8, height: 8, colorFormat: fmtR8G8B8A8Unorm,
+      depthFormat: fmtD24UnormS8UInt, sampleCount: 1))
+    doAssert uint32(rt) != 0
+    let color = colorTexture(rt)
+    let depth = depthTexture(rt)
+    doAssert uint32(color) != 0 and uint32(depth) != 0
+    # Repeated queries reuse the registered handle instead of growing the
+    # texture table.
+    doAssert uint32(colorTexture(rt)) == uint32(color)
+    doAssert uint32(depthTexture(rt)) == uint32(depth)
+    let nativeColor = textureNative(color)
+    doAssert glIsTexture(uint32(nativeColor)) != 0
+    destroyRenderTarget(rt)
+    doAssert glIsTexture(uint32(nativeColor)) == 0
+  doAssert glLiveObjectCount() == liveBefore,
+    "GL objects leaked: " & $liveBefore & " before, " &
+    $glLiveObjectCount() & " after"
 
 waitIdle(device)
 destroyCommandList(list)

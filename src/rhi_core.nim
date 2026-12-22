@@ -236,6 +236,9 @@ type
 
   CoreRenderTarget* = ref object of RootObj
     desc*: RenderTargetDesc
+    # Registered handles for the owned attachments, so repeated queries do not
+    # grow the texture table.
+    colorHandle*, depthHandle*, resolveHandle*: Texture
 
   CoreShader* = ref object of RootObj
     stage*: ShaderStage
@@ -250,6 +253,14 @@ method apiVersionStr*(d: CoreDevice): string {.base.} = ""
 method maxTexSize*(d: CoreDevice): int {.base.} = 0
 method waitIdle*(d: CoreDevice) {.base.} = discard
 method releaseDevice*(d: CoreDevice) {.base.} = discard
+# Backends free their native objects here; destroy* calls them before dropping
+# the handle.
+method releaseBuffer*(b: CoreBuffer) {.base.} = discard
+method releaseTexture*(t: CoreTexture) {.base.} = discard
+method releaseRenderTarget*(t: CoreRenderTarget) {.base.} = discard
+method releaseShader*(s: CoreShader) {.base.} = discard
+method releasePipeline*(p: CorePipeline) {.base.} = discard
+method releaseCommandList*(c: CoreCommandList) {.base.} = discard
 
 method createBuffer*(d: CoreDevice, desc: BufferDesc,
                      initialData: pointer): CoreBuffer {.base.} = nil
@@ -412,6 +423,9 @@ proc bufferNative*(b: Buffer): uint =
   if obj == nil: 0 else: obj.bufferNative()
 
 proc destroyBuffer*(b: Buffer) =
+  let obj = bufferOf(b)
+  if obj != nil:
+    obj.releaseBuffer()
   release(bufferTable, uint32(b))
 
 proc createTexture*(d: Device, desc: TextureDesc,
@@ -429,6 +443,9 @@ proc textureNative*(t: Texture): uint =
   if obj == nil: 0 else: obj.textureNative()
 
 proc destroyTexture*(t: Texture) =
+  let obj = textureOf(t)
+  if obj != nil:
+    obj.releaseTexture()
   release(textureTable, uint32(t))
 
 proc createRenderTarget*(d: Device, desc: RenderTargetDesc): RenderTarget =
@@ -443,17 +460,23 @@ proc renderTargetDesc*(t: RenderTarget): RenderTargetDesc =
 proc colorTexture*(t: RenderTarget): Texture =
   let obj = rtOf(t)
   if obj == nil: return Texture(0)
-  Texture(register(textureTable, obj.rtColor()))
+  if uint32(obj.colorHandle) == 0:
+    obj.colorHandle = Texture(register(textureTable, obj.rtColor()))
+  obj.colorHandle
 
 proc depthTexture*(t: RenderTarget): Texture =
   let obj = rtOf(t)
   if obj == nil: return Texture(0)
-  Texture(register(textureTable, obj.rtDepth()))
+  if uint32(obj.depthHandle) == 0:
+    obj.depthHandle = Texture(register(textureTable, obj.rtDepth()))
+  obj.depthHandle
 
 proc resolveTexture*(t: RenderTarget): Texture =
   let obj = rtOf(t)
   if obj == nil: return Texture(0)
-  Texture(register(textureTable, obj.rtResolve()))
+  if uint32(obj.resolveHandle) == 0:
+    obj.resolveHandle = Texture(register(textureTable, obj.rtResolve()))
+  obj.resolveHandle
 
 proc resolve*(t: RenderTarget): bool =
   let obj = rtOf(t)
@@ -468,6 +491,20 @@ proc renderTargetResolveNative*(t: RenderTarget): uint =
   if obj == nil: 0 else: obj.rtResolveNative()
 
 proc destroyRenderTarget*(t: RenderTarget) =
+  ## The target owns its attachments: the handles returned by colorTexture,
+  ## depthTexture and resolveTexture must not be destroyed separately.
+  let obj = rtOf(t)
+  if obj != nil:
+    for handle in [obj.colorHandle, obj.depthHandle, obj.resolveHandle]:
+      if uint32(handle) != 0:
+        let tex = textureOf(handle)
+        if tex != nil:
+          tex.releaseTexture()
+        release(textureTable, uint32(handle))
+    obj.colorHandle = Texture(0)
+    obj.depthHandle = Texture(0)
+    obj.resolveHandle = Texture(0)
+    obj.releaseRenderTarget()
   release(renderTargetTable, uint32(t))
 
 proc createShader*(d: Device, desc: ShaderDesc): Shader =
@@ -480,6 +517,9 @@ proc shaderStage*(s: Shader): ShaderStage =
   if obj == nil: ssVertex else: obj.shaderStage()
 
 proc destroyShader*(s: Shader) =
+  let obj = shaderOf(s)
+  if obj != nil:
+    obj.releaseShader()
   release(shaderTable, uint32(s))
 
 proc createPipeline*(d: Device, desc: PipelineDesc): Pipeline =
@@ -488,6 +528,9 @@ proc createPipeline*(d: Device, desc: PipelineDesc): Pipeline =
   Pipeline(register(pipelineTable, dev.createPipeline(desc)))
 
 proc destroyPipeline*(p: Pipeline) =
+  let obj = pipelineOf(p)
+  if obj != nil:
+    obj.releasePipeline()
   release(pipelineTable, uint32(p))
 
 proc readTexture*(d: Device, t: Texture, outData: pointer,
@@ -510,6 +553,9 @@ proc createCommandList*(d: Device): CommandList =
   CommandList(register(commandListTable, dev.createCommandList()))
 
 proc destroyCommandList*(cl: CommandList) =
+  let obj = cmdOf(cl)
+  if obj != nil:
+    obj.releaseCommandList()
   release(commandListTable, uint32(cl))
 
 proc cmdBegin*(cl: CommandList) =
@@ -825,6 +871,10 @@ proc rhi_core_update_buffer(device: uint32, buffer: uint32, data: pointer,
                             size, offset: uint64)
   {.exportc: "rhi_core_update_buffer", cdecl.} =
   updateBuffer(Device(device), Buffer(buffer), data, size, offset)
+
+proc rhi_core_buffer_native(buffer: uint32): uint
+  {.exportc: "rhi_core_buffer_native", cdecl.} =
+  bufferNative(Buffer(buffer))
 
 proc rhi_core_buffer_size(buffer: uint32): uint64
   {.exportc: "rhi_core_buffer_size", cdecl.} =

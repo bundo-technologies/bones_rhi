@@ -269,6 +269,8 @@ RhiBuffer rhi_core_create_buffer(RhiDevice device, const RhiCoreBufferDesc *desc
 void rhi_core_update_buffer(RhiDevice device, RhiBuffer buffer,
                             const void *data, uint64_t size, uint64_t offset);
 uint64_t rhi_core_buffer_size(RhiBuffer buffer);
+/* Backend-native buffer handle (GL name, VkBuffer as uintptr, RSX offset). */
+uintptr_t rhi_core_buffer_native(RhiBuffer buffer);
 void rhi_core_destroy_buffer(RhiBuffer buffer);
 
 RhiTexture rhi_core_create_texture(RhiDevice device,
