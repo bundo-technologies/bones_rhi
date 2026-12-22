@@ -113,6 +113,9 @@ const
   GcmLocationRsx* = 0
   GcmSurfaceX8R8G8B8* = 5
   GcmSurfaceTarget0* = 1
+  GcmSurfaceTargetMrt1* = 0x13
+  GcmSurfaceTargetMrt2* = 0x17
+  GcmSurfaceTargetMrt3* = 0x1f
   GcmSurfaceZetaZ16* = 1
   GcmSurfaceTypeLinear* = 1
   GcmSurfaceCenter1* = 0

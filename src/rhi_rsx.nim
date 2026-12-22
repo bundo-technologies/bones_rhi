@@ -1511,13 +1511,23 @@ method cmdBeginPass*(cl: RsxCoreCommandList, desc: RenderPassDesc) =
   surface.`type` = U8(GcmSurfaceTypeLinear)
   surface.antiAlias = U8(GcmSurfaceCenter1)
   surface.colorFormat = U8(GcmSurfaceX8R8G8B8)
-  surface.colorTarget = U8(GcmSurfaceTarget0)
+  # Tier-0 allows up to four colour targets; the RSX surface takes the MRT
+  # target mask matching the count.
+  surface.colorTarget = U8(case targets.len
+    of 2: GcmSurfaceTargetMrt1
+    of 3: GcmSurfaceTargetMrt2
+    of 4: GcmSurfaceTargetMrt3
+    else: GcmSurfaceTarget0)
   for i in 0 ..< 4:
     surface.colorLocation[i] = U8(GcmLocationRsx)
     surface.colorOffset[i] = 0
     surface.colorPitch[i] = 64
-  surface.colorOffset[0] = color.offset
-  surface.colorPitch[0] = color.pitch
+  for i, target in targets:
+    let attachment = RsxCoreTexture(textureObject(target))
+    if attachment == nil:
+      return
+    surface.colorOffset[i] = attachment.offset
+    surface.colorPitch[i] = attachment.pitch
   surface.depthLocation = U8(GcmLocationRsx)
   if depth != nil:
     surface.depthFormat = U8(GcmSurfaceZetaZ24S8)

@@ -358,7 +358,8 @@ proc glslForGl(source: string): string =
 proc materialImage(device: Device, useSpirv: bool, material: MaterialShader,
                    layout: VertexLayout, vertices: openArray[float32],
                    indices: openArray[uint32], baseColor: array[4, float32],
-                   bones: pointer = nil, bonesSize: uint64 = 0): seq[uint8] =
+                   bones: pointer = nil, bonesSize: uint64 = 0,
+                   size = MaterialSize): seq[uint8] =
   ## Renders one indexed mesh with a fixed material into a 4x MSAA RGBA8 +
   ## depth target, resolves it and returns the readback.
   var program = materialProgram(material)
@@ -415,7 +416,7 @@ proc materialImage(device: Device, useSpirv: bool, material: MaterialShader,
   doAssert uint32(pipeline) != 0
 
   let target = createRenderTarget(device, RenderTargetDesc(
-    width: MaterialSize, height: MaterialSize,
+    width: uint32(size), height: uint32(size),
     colorFormat: fmtR8G8B8A8Unorm, depthFormat: fmtD24UnormS8UInt,
     sampleCount: 4))
   doAssert uint32(target) != 0
@@ -439,7 +440,7 @@ proc materialImage(device: Device, useSpirv: bool, material: MaterialShader,
   submit(device, list)
   doAssert resolve(target)
 
-  result = newSeq[uint8](MaterialSize * MaterialSize * 4)
+  result = newSeq[uint8](size * size * 4)
   doAssert readTexture(device, resolved, addr result[0], result.len)
   waitIdle(device)
   destroyCommandList(list)
@@ -558,10 +559,10 @@ proc spriteCheck(device: Device, useSpirv: bool) =
   destroyBuffer(indexBuffer)
   destroyBuffer(vertexBuffer)
 
-proc paintedMaxX(pixels: openArray[uint8]): int =
-  for y in 0 ..< MaterialSize:
-    for x in 0 ..< MaterialSize:
-      let i = (y * MaterialSize + x) * 4
+proc paintedMaxX(pixels: openArray[uint8], size = MaterialSize): int =
+  for y in 0 ..< size:
+    for x in 0 ..< size:
+      let i = (y * size + x) * 4
       if pixels[i] != 0 or pixels[i + 1] != 0 or pixels[i + 2] != 0:
         result = max(result, x)
 
@@ -588,6 +589,15 @@ proc materialChecks(device: Device, useSpirv: bool) =
                                 pos3Normal3Color4Layout(), cube, cubeIndices,
                                 baseColor)
   checkPixel(lambertVc, center, [66, 99, 33], "lambert + vertex color")
+
+  # Same material at another resolution: the flat face colour is resolution
+  # independent, which catches viewport/readback size bugs.
+  const Other = 96
+  let lambertOther = materialImage(device, useSpirv, msLambert,
+                                   pos3Normal3Color4Layout(), cube,
+                                   cubeIndices, baseColor, size = Other)
+  let centerOther = ((Other div 2) * Other + Other div 2) * 4
+  checkPixel(lambertOther, centerOther, [132, 99, 66], "lambert at 96")
 
 proc skinnedCheck(device: Device, useSpirv: bool) =
   ## A quad whose right half follows bone 1. Moving that bone must extend the
@@ -687,6 +697,18 @@ doAssert geometryMatches(oracle, glImage, clearColor, 1),
 let glDiff = interiorMaxDiff(oracle, glImage, clearColor, 8, oracle.edges)
 echo "t_scene3d: OpenGL interior diff ", glDiff
 
+# Wireframe is a GL pipeline state; the Vulkan backend has no line polygon
+# mode enabled, so the check runs on GL only.
+block wireframeCheck:
+  let filled = paintedCount(renderScene(glDevice, useSpirv = false))
+  let wire = paintedCount(renderScene(glDevice, useSpirv = false,
+                                      wireframe = true))
+  doAssert wire > 0, "wireframe painted nothing"
+  doAssert wire < filled div 2,
+    "wireframe painted " & $wire & " vs filled " & $filled
+  echo "t_scene3d: wireframe ", wire, " px vs filled ", filled
+
+
 let vkPixels = renderScene(vkDevice, useSpirv = true)
 let vkImage = toRefImage(vkPixels)
 doAssert geometryMatches(oracle, vkImage, clearColor, 1),
@@ -701,17 +723,6 @@ echo "t_scene3d: OpenGL and Vulkan match the 3D oracle"
 doAssert interiorMaxDiff(glImage, vkImage, clearColor, 8, oracle.edges) == 0,
   "OpenGL and Vulkan disagree in the interior"
 echo "t_scene3d: OpenGL and Vulkan agree"
-
-# Wireframe is a GL pipeline state; the Vulkan backend has no line polygon
-# mode enabled, so the check runs on GL only.
-block wireframeCheck:
-  let filled = paintedCount(renderScene(glDevice, useSpirv = false))
-  let wire = paintedCount(renderScene(glDevice, useSpirv = false,
-                                      wireframe = true))
-  doAssert wire > 0, "wireframe painted nothing"
-  doAssert wire < filled div 2,
-    "wireframe painted " & $wire & " vs filled " & $filled
-  echo "t_scene3d: wireframe ", wire, " px vs filled ", filled
 
 mrtCheck(glDevice, useSpirv = false)
 mrtCheck(vkDevice, useSpirv = true)
