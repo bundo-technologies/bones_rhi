@@ -56,7 +56,9 @@ typedef enum RhiFormat {
   RHI_FORMAT_R32G32B32A32_FLOAT = 7,
   RHI_FORMAT_D24_UNORM_S8_UINT = 8,
   RHI_FORMAT_D32_FLOAT = 9,
-  RHI_FORMAT_R32G32B32A32_UINT = 10
+  RHI_FORMAT_R32G32B32A32_UINT = 10,
+  RHI_FORMAT_B8G8R8A8_UNORM = 11,
+  RHI_FORMAT_R32_UINT = 12
 } RhiFormat;
 
 typedef enum RhiBufferUsage {
@@ -195,6 +197,7 @@ typedef struct RhiCoreDescriptorBinding {
   uint32_t binding;
   RhiDescriptorType type;
   uint32_t stages; /* RhiShaderStageFlags bits */
+  uint32_t setIndex; /* descriptor set, appended for multi-set pipelines */
 } RhiCoreDescriptorBinding;
 
 typedef struct RhiCorePipelineDesc {
@@ -306,6 +309,8 @@ void rhi_core_cmd_begin_pass(RhiCommandList list,
 void rhi_core_cmd_end_pass(RhiCommandList list);
 void rhi_core_cmd_set_viewport(RhiCommandList list,
                               const RhiCoreViewport *viewport);
+void rhi_core_cmd_set_scissor(RhiCommandList list, uint32_t x, uint32_t y,
+                             uint32_t width, uint32_t height);
 void rhi_core_cmd_bind_pipeline(RhiCommandList list, RhiPipeline pipeline);
 void rhi_core_cmd_bind_vertex_buffer(RhiCommandList list, RhiBuffer buffer);
 void rhi_core_cmd_bind_index_buffer(RhiCommandList list, RhiBuffer buffer);
@@ -314,6 +319,13 @@ void rhi_core_cmd_bind_uniform_buffer(RhiCommandList list, uint32_t slot,
                                      uint64_t size);
 void rhi_core_cmd_bind_texture(RhiCommandList list, uint32_t slot,
                               RhiTexture texture);
+/* Set-aware variants; the calls above bind in set 0. */
+void rhi_core_cmd_bind_uniform_buffer_set(RhiCommandList list,
+                                         uint32_t setIndex, uint32_t slot,
+                                         RhiBuffer buffer, uint64_t offset,
+                                         uint64_t size);
+void rhi_core_cmd_bind_texture_set(RhiCommandList list, uint32_t setIndex,
+                                  uint32_t slot, RhiTexture texture);
 void rhi_core_cmd_draw(RhiCommandList list, uint32_t vertexCount,
                       uint32_t firstVertex);
 void rhi_core_cmd_draw_indexed(RhiCommandList list, uint32_t indexCount,

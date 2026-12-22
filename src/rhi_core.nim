@@ -31,6 +31,8 @@ type
     fmtD24UnormS8UInt = 8
     fmtD32Float = 9
     fmtR32G32B32A32UInt = 10   ## integer vertex attribute (bone indices)
+    fmtB8G8R8A8Unorm = 11      ## 0xAARRGGBB words as stored on little-endian
+    fmtR32UInt = 12           ## integer vertex attribute (packed colour)
 
   BufferUsage* = enum
     buVertex = 0
@@ -158,6 +160,7 @@ type
     binding*: uint32
     `type`*: DescriptorType
     stages*: uint32
+    setIndex*: uint32       ## descriptor set (0 by default)
 
   PipelineDesc* = object
     vertexShader*, fragmentShader*: Shader
@@ -175,6 +178,7 @@ type
     colorFormats*: array[4, Format] ## MRT formats (colorFormatCount > 0)
     colorFormatCount*: uint32
     wireframe*: bool           ## polygon mode LINE where the backend can
+    descriptorSetCount*: uint32 ## explicit set count (0 = max setIndex + 1)
 
   Viewport* = object
     x*, y*, width*, height*: float32
@@ -280,6 +284,8 @@ method cmdBegin*(cl: CoreCommandList) {.base.} = discard
 method cmdEnd*(cl: CoreCommandList) {.base.} = discard
 method cmdBeginPass*(cl: CoreCommandList, desc: RenderPassDesc) {.base.} = discard
 method cmdEndPass*(cl: CoreCommandList) {.base.} = discard
+method cmdSetScissor*(cl: CoreCommandList, x, y, width, height: int32)
+  {.base.} = discard
 method cmdSetViewport*(cl: CoreCommandList, vp: Viewport) {.base.} = discard
 method cmdBindPipeline*(cl: CoreCommandList, p: CorePipeline) {.base.} = discard
 method cmdBindVertexBuffer*(cl: CoreCommandList, b: CoreBuffer) {.base.} = discard
@@ -288,6 +294,13 @@ method cmdBindUniformBuffer*(cl: CoreCommandList, slot: uint32, b: CoreBuffer,
                              offset, size: uint64) {.base.} = discard
 method cmdBindTexture*(cl: CoreCommandList, slot: uint32,
                        t: CoreTexture) {.base.} = discard
+method cmdBindUniformBufferSet*(cl: CoreCommandList, setIndex: uint32,
+                                slot: uint32, b: CoreBuffer, offset,
+                                size: uint64) {.base.} =
+  cl.cmdBindUniformBuffer(slot, b, offset, size)
+method cmdBindTextureSet*(cl: CoreCommandList, setIndex: uint32,
+                          slot: uint32, t: CoreTexture) {.base.} =
+  cl.cmdBindTexture(slot, t)
 method cmdDraw*(cl: CoreCommandList, vertexCount, firstVertex: uint32) {.base.} = discard
 method cmdDrawIndexed*(cl: CoreCommandList, indexCount, firstIndex: uint32) {.base.} = discard
 
@@ -519,6 +532,11 @@ proc cmdSetViewport*(cl: CommandList, vp: Viewport) =
   let obj = cmdOf(cl)
   if obj != nil: obj.cmdSetViewport(vp)
 
+proc cmdSetScissor*(cl: CommandList, x, y, width, height: uint32) =
+  let obj = cmdOf(cl)
+  if obj != nil: obj.cmdSetScissor(int32(x), int32(y), int32(width),
+                                   int32(height))
+
 proc cmdBindPipeline*(cl: CommandList, p: Pipeline) =
   let obj = cmdOf(cl)
   let pipe = pipelineOf(p)
@@ -544,6 +562,19 @@ proc cmdBindTexture*(cl: CommandList, slot: uint32, t: Texture) =
   let obj = cmdOf(cl)
   let tex = textureOf(t)
   if obj != nil and tex != nil: obj.cmdBindTexture(slot, tex)
+
+proc cmdBindUniformBufferSet*(cl: CommandList, setIndex, slot: uint32,
+                              b: Buffer, offset: uint64 = 0,
+                              size: uint64 = 0) =
+  let obj = cmdOf(cl)
+  let buf = bufferOf(b)
+  if obj != nil and buf != nil:
+    obj.cmdBindUniformBufferSet(setIndex, slot, buf, offset, size)
+
+proc cmdBindTextureSet*(cl: CommandList, setIndex, slot: uint32, t: Texture) =
+  let obj = cmdOf(cl)
+  let tex = textureOf(t)
+  if obj != nil and tex != nil: obj.cmdBindTextureSet(setIndex, slot, tex)
 
 proc cmdDraw*(cl: CommandList, vertexCount: uint32, firstVertex: uint32 = 0) =
   let obj = cmdOf(cl)
@@ -606,6 +637,7 @@ type
     binding*: uint32
     `type`*: cint
     stages*: uint32
+    setIndex*: uint32
 
   RhiCorePipelineDesc* {.bycopy.} = object
     vertexShader*, fragmentShader*: uint32
@@ -623,6 +655,7 @@ type
     colorFormatCount*: uint32
     colorFormats*: array[4, cint]
     wireframe*: cint
+    descriptorSetCount*: uint32
 
   RhiCoreViewport* {.bycopy.} = object
     x*, y*, width*, height*, minDepth*, maxDepth*: float32
@@ -726,6 +759,7 @@ proc toPipelineDesc(s: RhiCorePipelineDesc): PipelineDesc =
   for i in 0 ..< 4:
     result.colorFormats[i] = toFormat(s.colorFormats[i])
   result.wireframe = s.wireframe != 0
+  result.descriptorSetCount = s.descriptorSetCount
   if s.descriptorBindings != nil:
     let bindings = cast[ptr UncheckedArray[RhiCoreDescriptorBinding]](
       s.descriptorBindings)
@@ -733,7 +767,7 @@ proc toPipelineDesc(s: RhiCorePipelineDesc): PipelineDesc =
       let b = bindings[i]
       result.descriptorBindings.add DescriptorBinding(
         binding: b.binding, `type`: toDescriptorType(b.`type`),
-        stages: b.stages)
+        stages: b.stages, setIndex: b.setIndex)
 
 proc toViewport(s: RhiCoreViewport): Viewport =
   Viewport(x: s.x, y: s.y, width: s.width, height: s.height,
@@ -903,6 +937,10 @@ proc rhi_core_cmd_end_pass(list: uint32)
   {.exportc: "rhi_core_cmd_end_pass", cdecl.} =
   cmdEndPass(CommandList(list))
 
+proc rhi_core_cmd_set_scissor(list, x, y, width, height: uint32)
+  {.exportc: "rhi_core_cmd_set_scissor", cdecl.} =
+  cmdSetScissor(CommandList(list), x, y, width, height)
+
 proc rhi_core_cmd_set_viewport(list: uint32, viewport: ptr RhiCoreViewport)
   {.exportc: "rhi_core_cmd_set_viewport", cdecl.} =
   if viewport != nil: cmdSetViewport(CommandList(list), toViewport(viewport[]))
@@ -927,6 +965,16 @@ proc rhi_core_cmd_bind_uniform_buffer(list: uint32, slot: uint32,
 proc rhi_core_cmd_bind_texture(list: uint32, slot: uint32, texture: uint32)
   {.exportc: "rhi_core_cmd_bind_texture", cdecl.} =
   cmdBindTexture(CommandList(list), slot, Texture(texture))
+
+proc rhi_core_cmd_bind_uniform_buffer_set(list, setIndex, slot, buffer: uint32,
+                                        offset, size: uint64)
+  {.exportc: "rhi_core_cmd_bind_uniform_buffer_set", cdecl.} =
+  cmdBindUniformBufferSet(CommandList(list), setIndex, slot, Buffer(buffer),
+                          offset, size)
+
+proc rhi_core_cmd_bind_texture_set(list, setIndex, slot, texture: uint32)
+  {.exportc: "rhi_core_cmd_bind_texture_set", cdecl.} =
+  cmdBindTextureSet(CommandList(list), setIndex, slot, Texture(texture))
 
 proc rhi_core_cmd_draw(list: uint32, vertexCount: uint32, firstVertex: uint32)
   {.exportc: "rhi_core_cmd_draw", cdecl.} =

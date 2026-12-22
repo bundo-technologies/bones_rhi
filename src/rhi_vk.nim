@@ -132,6 +132,9 @@ proc getTextureFormat(format: Format, outFormat: var VkFormat,
   of fmtR8G8B8A8Srgb:
     outFormat = VkFormat(VK_FORMAT_R8G8B8A8_SRGB)
     outAspect = uint32(VK_IMAGE_ASPECT_COLOR_BIT); true
+  of fmtB8G8R8A8Unorm:
+    outFormat = VkFormat(VK_FORMAT_B8G8R8A8_UNORM)
+    outAspect = uint32(VK_IMAGE_ASPECT_COLOR_BIT); true
   of fmtR32Float:
     outFormat = VkFormat(VK_FORMAT_R32_SFLOAT)
     outAspect = uint32(VK_IMAGE_ASPECT_COLOR_BIT); true
@@ -157,6 +160,8 @@ proc getVertexFormat(format: Format, outFormat: var VkFormat): bool =
     outFormat = VkFormat(VK_FORMAT_R32G32B32A32_SFLOAT); true
   of fmtR32G32B32A32UInt:
     outFormat = VkFormat(VK_FORMAT_R32G32B32A32_UINT); true
+  of fmtR32UInt:
+    outFormat = VkFormat(VK_FORMAT_R32_UINT); true
   else:
     false
 
@@ -197,16 +202,19 @@ type
   VkCorePipeline = ref object of CorePipeline
     pipeline: VkPipeline
     layout: VkPipelineLayout
-    setLayout: VkDescriptorSetLayout
+    setLayouts: array[4, VkDescriptorSetLayout]
+    setCount: int
     desc: PipelineDesc
 
   UniformBinding = object
+    setIndex: uint32
     slot: uint32
     buffer: VkBuffer
     offset: uint64
     size: uint64
 
   TextureBinding = object
+    setIndex: uint32
     slot: uint32
     texture: VkCoreTexture
 
@@ -379,7 +387,9 @@ proc destroyTexture(t: VkCoreTexture) =
 proc uploadTexture(d: VkCoreDevice, texture: VkCoreTexture,
                    data: pointer): bool =
   let desc = texture.desc
-  if desc.format != fmtR8G8B8A8Unorm or data == nil:
+  # Four-byte colour formats share the same staging copy; BGRA is what the
+  # 2D ABI's 0xAARRGGBB words mean on a little-endian host.
+  if desc.format notin {fmtR8G8B8A8Unorm, fmtB8G8R8A8Unorm} or data == nil:
     return false
   let size = uint64(desc.width) * uint64(desc.height) * 4'u64
   var staging: VkBuffer
@@ -670,31 +680,42 @@ method createPipeline*(d: VkCoreDevice, desc: PipelineDesc): CorePipeline =
     if not getTextureFormat(desc.depthFormat, depthFormat, depthAspect):
       return nil
 
-  var setLayout: VkDescriptorSetLayout
-  if desc.descriptorBindings.len > 0:
-    var layoutBindings = newSeq[VkDescriptorSetLayoutBinding](
-      desc.descriptorBindings.len)
-    for i, binding in desc.descriptorBindings:
-      layoutBindings[i].binding = binding.binding
-      layoutBindings[i].descriptorType =
+  var setLayouts: array[4, VkDescriptorSetLayout]
+  var setCount = 0
+  for binding in desc.descriptorBindings:
+    setCount = max(setCount, int(binding.setIndex) + 1)
+  if desc.descriptorSetCount > 0:
+    setCount = max(setCount, int(desc.descriptorSetCount))
+  if setCount > 4:
+    return nil
+  for setIndex in 0 ..< setCount:
+    var layoutBindings: seq[VkDescriptorSetLayoutBinding]
+    for binding in desc.descriptorBindings:
+      if int(binding.setIndex) != setIndex:
+        continue
+      var layoutBinding: VkDescriptorSetLayoutBinding
+      layoutBinding.binding = binding.binding
+      layoutBinding.descriptorType =
         if binding.`type` == dtTexture: cint(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
         else: cint(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-      layoutBindings[i].descriptorCount = 1
-      layoutBindings[i].stageFlags = toVkShaderStageFlags(binding.stages)
+      layoutBinding.descriptorCount = 1
+      layoutBinding.stageFlags = toVkShaderStageFlags(binding.stages)
+      layoutBindings.add layoutBinding
     var setLayoutInfo: VkDescriptorSetLayoutCreateInfo
     setLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO
     setLayoutInfo.bindingCount = uint32(layoutBindings.len)
-    setLayoutInfo.pBindings = addr layoutBindings[0]
+    if layoutBindings.len > 0:
+      setLayoutInfo.pBindings = addr layoutBindings[0]
     if vkCreateDescriptorSetLayout(bvkDeviceHandle(), addr setLayoutInfo, nil,
-                                   addr setLayout) != VK_SUCCESS:
+                                   addr setLayouts[setIndex]) != VK_SUCCESS:
       logVulkan("vkCreateDescriptorSetLayout failed")
       return nil
 
   var layoutInfo: VkPipelineLayoutCreateInfo
   layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
-  if setLayout != nil:
-    layoutInfo.setLayoutCount = 1
-    layoutInfo.pSetLayouts = addr setLayout
+  if setCount > 0:
+    layoutInfo.setLayoutCount = uint32(setCount)
+    layoutInfo.pSetLayouts = addr setLayouts[0]
   var layout: VkPipelineLayout
   if vkCreatePipelineLayout(bvkDeviceHandle(), addr layoutInfo, nil,
                             addr layout) != VK_SUCCESS:
@@ -845,7 +866,8 @@ method createPipeline*(d: VkCoreDevice, desc: PipelineDesc): CorePipeline =
     logVulkan("vkCreateGraphicsPipelines failed")
     return nil
   result = VkCorePipeline(pipeline: pipeline, layout: layout,
-                          setLayout: setLayout, desc: desc)
+                          setLayouts: setLayouts, setCount: setCount,
+                          desc: desc)
 
 # ---------------------------------------------------------------------------
 # Command lists
@@ -1004,6 +1026,15 @@ method cmdEndPass*(cl: VkCoreCommandList) =
   cl.passColorCount = 0
   cl.inPass = false
 
+method cmdSetScissor*(cl: VkCoreCommandList, x, y, width, height: int32) =
+  if not cl.recording: return
+  var scissor: VkRect2D
+  scissor.offset.x = x
+  scissor.offset.y = y
+  scissor.extent.width = uint32(max(0, width))
+  scissor.extent.height = uint32(max(0, height))
+  vkCmdSetScissor(cl.commandBuffer, 0, 1, addr scissor)
+
 method cmdSetViewport*(cl: VkCoreCommandList, viewport: Viewport) =
   cl.viewport = viewport
   if not cl.recording: return
@@ -1035,105 +1066,123 @@ method cmdBindIndexBuffer*(cl: VkCoreCommandList, b: CoreBuffer) =
   if buffer == nil or buffer.usage != buIndex: return
   cl.indexBuffer = buffer.buffer
 
-method cmdBindUniformBuffer*(cl: VkCoreCommandList, slot: uint32,
-                             b: CoreBuffer, offset, size: uint64) =
+method cmdBindUniformBufferSet*(cl: VkCoreCommandList, setIndex, slot: uint32,
+                                b: CoreBuffer, offset, size: uint64) =
   let buffer = VkCoreBuffer(b)
   if buffer == nil or buffer.usage != buUniform: return
   for i in 0 ..< cl.uniformBindings.len:
-    if cl.uniformBindings[i].slot == slot:
+    if cl.uniformBindings[i].setIndex == setIndex and
+       cl.uniformBindings[i].slot == slot:
       cl.uniformBindings[i].buffer = buffer.buffer
       cl.uniformBindings[i].offset = offset
       cl.uniformBindings[i].size = size
       return
-  cl.uniformBindings.add UniformBinding(slot: slot, buffer: buffer.buffer,
-                                       offset: offset, size: size)
+  cl.uniformBindings.add UniformBinding(setIndex: setIndex, slot: slot,
+                                       buffer: buffer.buffer, offset: offset,
+                                       size: size)
 
-method cmdBindTexture*(cl: VkCoreCommandList, slot: uint32, t: CoreTexture) =
+method cmdBindUniformBuffer*(cl: VkCoreCommandList, slot: uint32,
+                             b: CoreBuffer, offset, size: uint64) =
+  cl.cmdBindUniformBufferSet(0, slot, b, offset, size)
+
+method cmdBindTextureSet*(cl: VkCoreCommandList, setIndex, slot: uint32,
+                          t: CoreTexture) =
   let texture = VkCoreTexture(t)
   if texture == nil: return
   for i in 0 ..< cl.textureBindings.len:
-    if cl.textureBindings[i].slot == slot:
+    if cl.textureBindings[i].setIndex == setIndex and
+       cl.textureBindings[i].slot == slot:
       cl.textureBindings[i].texture = texture
       return
-  cl.textureBindings.add TextureBinding(slot: slot, texture: texture)
+  cl.textureBindings.add TextureBinding(setIndex: setIndex, slot: slot,
+                                       texture: texture)
+
+method cmdBindTexture*(cl: VkCoreCommandList, slot: uint32, t: CoreTexture) =
+  cl.cmdBindTextureSet(0, slot, t)
 
 proc bindDescriptors(cl: VkCoreCommandList): bool =
   if cl.pipeline == nil: return false
   let bindings = cl.pipeline.desc.descriptorBindings
   if bindings.len == 0: return true
   if cl.descriptorPool == nil: return false
-  let setLayout = cl.pipeline.setLayout
-  if setLayout == nil: return false
-  var allocateInfo: VkDescriptorSetAllocateInfo
-  allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO
-  allocateInfo.descriptorPool = cl.descriptorPool
-  allocateInfo.descriptorSetCount = 1
-  allocateInfo.pSetLayouts = addr setLayout
-  var descriptorSet: VkDescriptorSet
-  if vkAllocateDescriptorSets(bvkDeviceHandle(), addr allocateInfo,
-                             addr descriptorSet) != VK_SUCCESS:
-    logVulkan("vkAllocateDescriptorSets failed")
-    return false
-  for binding in bindings:
-    if binding.`type` == dtUniformBuffer:
-      var uniform: ptr UniformBinding
-      for i in 0 ..< cl.uniformBindings.len:
-        if cl.uniformBindings[i].slot == binding.binding:
-          uniform = addr cl.uniformBindings[i]
-          break
-      if uniform == nil: return false
-      var bufferInfo: VkDescriptorBufferInfo
-      bufferInfo.buffer = uniform.buffer
-      bufferInfo.offset = uniform.offset
-      bufferInfo.range = if uniform.size > 0: uniform.size else: VK_WHOLE_SIZE
-      var write: VkWriteDescriptorSet
-      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
-      write.dstSet = descriptorSet
-      write.dstBinding = binding.binding
-      write.descriptorCount = 1
-      write.descriptorType = cint(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-      write.pBufferInfo = addr bufferInfo
-      vkUpdateDescriptorSets(bvkDeviceHandle(), 1, addr write, 0, nil)
-    else:
-      var textureBinding: ptr TextureBinding
-      for i in 0 ..< cl.textureBindings.len:
-        if cl.textureBindings[i].slot == binding.binding:
-          textureBinding = addr cl.textureBindings[i]
-          break
-      if textureBinding == nil or textureBinding.texture == nil:
-        return false
-      let bound = textureBinding.texture
-      if bound.layout != cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL):
-        # A render target or depth texture sampled by a later pass: transition
-        # it away from its attachment layout, unless it is an attachment of
-        # the pass being recorded.
-        var isAttachment = bound == cl.passDepth
-        for i in 0 ..< cl.passColorCount:
-          if bound == cl.passColors[i]:
-            isAttachment = true
-        if isAttachment:
-          logVulkan("Cannot sample the pass's own attachment")
+  let setCount = cl.pipeline.setCount
+  if setCount == 0 or setCount > 4: return false
+  var descriptorSets: array[4, VkDescriptorSet]
+  for setIndex in 0 ..< setCount:
+    let setLayout = cl.pipeline.setLayouts[setIndex]
+    if setLayout == nil: return false
+    var allocateInfo: VkDescriptorSetAllocateInfo
+    allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO
+    allocateInfo.descriptorPool = cl.descriptorPool
+    allocateInfo.descriptorSetCount = 1
+    allocateInfo.pSetLayouts = addr setLayout
+    if vkAllocateDescriptorSets(bvkDeviceHandle(), addr allocateInfo,
+                               addr descriptorSets[setIndex]) != VK_SUCCESS:
+      logVulkan("vkAllocateDescriptorSets failed")
+      return false
+    for binding in bindings:
+      if int(binding.setIndex) != setIndex:
+        continue
+      if binding.`type` == dtUniformBuffer:
+        var uniform: ptr UniformBinding
+        for i in 0 ..< cl.uniformBindings.len:
+          if cl.uniformBindings[i].setIndex == binding.setIndex and
+             cl.uniformBindings[i].slot == binding.binding:
+            uniform = addr cl.uniformBindings[i]
+            break
+        if uniform == nil: return false
+        var bufferInfo: VkDescriptorBufferInfo
+        bufferInfo.buffer = uniform.buffer
+        bufferInfo.offset = uniform.offset
+        bufferInfo.range = if uniform.size > 0: uniform.size else: VK_WHOLE_SIZE
+        var write: VkWriteDescriptorSet
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
+        write.dstSet = descriptorSets[setIndex]
+        write.dstBinding = binding.binding
+        write.descriptorCount = 1
+        write.descriptorType = cint(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+        write.pBufferInfo = addr bufferInfo
+        vkUpdateDescriptorSets(bvkDeviceHandle(), 1, addr write, 0, nil)
+      else:
+        var textureBinding: ptr TextureBinding
+        for i in 0 ..< cl.textureBindings.len:
+          if cl.textureBindings[i].setIndex == binding.setIndex and
+             cl.textureBindings[i].slot == binding.binding:
+            textureBinding = addr cl.textureBindings[i]
+            break
+        if textureBinding == nil or textureBinding.texture == nil:
           return false
-        transitionImage(cl.commandBuffer, bound.image, bound.aspect,
-                        bound.layout,
-                        cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
-                        uint32(VK_ACCESS_MEMORY_WRITE_BIT),
-                        uint32(VK_ACCESS_SHADER_READ_BIT))
-        bound.layout = cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-      var imageInfo: VkDescriptorImageInfo
-      imageInfo.sampler = textureBinding.texture.sampler
-      imageInfo.imageView = textureBinding.texture.view
-      imageInfo.imageLayout = cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-      var write: VkWriteDescriptorSet
-      write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
-      write.dstSet = descriptorSet
-      write.dstBinding = binding.binding
-      write.descriptorCount = 1
-      write.descriptorType = cint(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-      write.pImageInfo = addr imageInfo
-      vkUpdateDescriptorSets(bvkDeviceHandle(), 1, addr write, 0, nil)
+        let bound = textureBinding.texture
+        if bound.layout != cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL):
+          # A render target or depth texture sampled by a later pass.
+          var isAttachment = bound == cl.passDepth
+          for i in 0 ..< cl.passColorCount:
+            if bound == cl.passColors[i]:
+              isAttachment = true
+          if isAttachment:
+            logVulkan("Cannot sample the pass's own attachment")
+            return false
+          transitionImage(cl.commandBuffer, bound.image, bound.aspect,
+                          bound.layout,
+                          cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                          uint32(VK_ACCESS_MEMORY_WRITE_BIT),
+                          uint32(VK_ACCESS_SHADER_READ_BIT))
+          bound.layout = cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        var imageInfo: VkDescriptorImageInfo
+        imageInfo.sampler = textureBinding.texture.sampler
+        imageInfo.imageView = textureBinding.texture.view
+        imageInfo.imageLayout = cint(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+        var write: VkWriteDescriptorSet
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
+        write.dstSet = descriptorSets[setIndex]
+        write.dstBinding = binding.binding
+        write.descriptorCount = 1
+        write.descriptorType = cint(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+        write.pImageInfo = addr imageInfo
+        vkUpdateDescriptorSets(bvkDeviceHandle(), 1, addr write, 0, nil)
   vkCmdBindDescriptorSets(cl.commandBuffer, cint(VK_PIPELINE_BIND_POINT_GRAPHICS),
-                          cl.pipeline.layout, 0, 1, addr descriptorSet, 0, nil)
+                          cl.pipeline.layout, 0, uint32(setCount),
+                          addr descriptorSets[0], 0, nil)
   true
 
 method cmdDraw*(cl: VkCoreCommandList, vertexCount, firstVertex: uint32) =

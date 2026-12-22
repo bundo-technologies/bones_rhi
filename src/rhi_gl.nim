@@ -30,11 +30,15 @@ const
   GL_DEPTH_COMPONENT32F = 0x8CAC'u32
   GL_RED = 0x1903'u32
   GL_RGBA = 0x1908'u32
+  GL_BGRA = 0x80E1'u32
+  GL_SCISSOR_TEST = 0x0C11'u32
   GL_DEPTH_STENCIL = 0x84F9'u32
   GL_DEPTH_COMPONENT = 0x1902'u32
   GL_UNSIGNED_BYTE = 0x1401'u32
   GL_UNSIGNED_INT = 0x1405'u32
   GL_RGBA32UI = 0x8D70'u32
+  GL_R32UI = 0x8236'u32
+  GL_RED_INTEGER = 0x8D94'u32
   GL_RGBA_INTEGER = 0x8D99'u32
   GL_FLOAT = 0x1406'u32
   GL_UNSIGNED_INT_24_8 = 0x84FA'u32
@@ -144,6 +148,7 @@ type
     enableVertexAttribArray: proc(index: uint32) {.cdecl.}
     disableVertexAttribArray: proc(index: uint32) {.cdecl.}
     vertexAttribIPointer: proc(index: uint32, size: int32, typ: uint32, stride: int32, pointer: pointer) {.cdecl.}
+    scissor: proc(x, y, width, height: int32) {.cdecl.}
     vertexAttribPointer: proc(index: uint32, size: int32, typ: uint32,
                               normalized: uint8, stride: int32,
                               pointer: pointer) {.cdecl.}
@@ -222,6 +227,7 @@ proc loadGl(loader: GlLoader, user: pointer): bool =
   lp(enableVertexAttribArray, "glEnableVertexAttribArray")
   lp(disableVertexAttribArray, "glDisableVertexAttribArray")
   lp(vertexAttribIPointer, "glVertexAttribIPointer")
+  lp(scissor, "glScissor")
   lp(vertexAttribPointer, "glVertexAttribPointer")
   lp(viewport, "glViewport")
   lp(depthRange, "glDepthRange")
@@ -274,6 +280,7 @@ type
 
   GlCommandList = ref object of CoreCommandList
     vao: uint32
+    passHeight: int
     passFramebuffer: uint32
     pipeline: GlPipeline
     vertexBuffer: GlBuffer
@@ -291,6 +298,13 @@ proc glTextureFormat(format: Format, internalFormat, dataFormat,
   of fmtR8G8B8A8Srgb:
     internalFormat = GL_SRGB8_ALPHA8; dataFormat = GL_RGBA
     dataType = GL_UNSIGNED_BYTE
+    true
+  of fmtB8G8R8A8Unorm:
+    internalFormat = GL_RGBA8; dataFormat = GL_BGRA; dataType = GL_UNSIGNED_BYTE
+    true
+  of fmtR32UInt:
+    internalFormat = GL_R32UI; dataFormat = GL_RED_INTEGER
+    dataType = GL_UNSIGNED_INT
     true
   of fmtR32Float:
     internalFormat = GL_R32F; dataFormat = GL_RED; dataType = GL_FLOAT
@@ -317,6 +331,8 @@ proc attributeFormat(format: Format, components: var int32, typ: var uint32,
   of fmtR32G32B32A32Float: components = 4; true
   of fmtR32G32B32A32UInt:
     components = 4; typ = GL_UNSIGNED_INT; true
+  of fmtR32UInt:
+    components = 1; typ = GL_UNSIGNED_INT; true
   else: false
 
 proc clampSampleCount(requested: uint32): uint32 =
@@ -663,6 +679,8 @@ method cmdBeginPass*(cl: GlCommandList, desc: RenderPassDesc) =
     vp.width = float32(color.desc.width)
     vp.height = float32(color.desc.height)
     vp.maxDepth = 1
+    cl.passHeight = int(color.desc.height)
+    gGl.disable(GL_SCISSOR_TEST)
     setViewport(cl, vp)
   else:
     gGl.bindFramebuffer(GL_FRAMEBUFFER, 0)
@@ -686,6 +704,11 @@ method cmdEndPass*(cl: GlCommandList) =
 method cmdSetViewport*(cl: GlCommandList, vp: Viewport) =
   setViewport(cl, vp)
 
+method cmdSetScissor*(cl: GlCommandList, x, y, width, height: int32) =
+  # Core scissor is top-left origin; GL's is bottom-left.
+  gGl.enable(GL_SCISSOR_TEST)
+  gGl.scissor(x, int32(cl.passHeight) - y - height, width, height)
+
 proc applyVertexLayout(cl: GlCommandList) =
   if cl.pipeline == nil or cl.vertexBuffer == nil: return
   gGl.bindVertexArray(cl.vao)
@@ -700,7 +723,7 @@ proc applyVertexLayout(cl: GlCommandList) =
     gGl.enableVertexAttribArray(attribute.location)
     let stride = int32(cl.pipeline.desc.vertexLayout.stride)
     let offset = cast[pointer](uint(attribute.offset))
-    if attribute.format == fmtR32G32B32A32UInt:
+    if attribute.format in {fmtR32G32B32A32UInt, fmtR32UInt}:
       # Integer shader inputs (uvec4) need the integer pointer variant.
       gGl.vertexAttribIPointer(attribute.location, components, typ, stride,
                                offset)

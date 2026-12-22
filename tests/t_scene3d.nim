@@ -453,6 +453,111 @@ proc materialImage(device: Device, useSpirv: bool, material: MaterialShader,
   destroyBuffer(indexBuffer)
   destroyBuffer(vertexBuffer)
 
+proc spriteCheck(device: Device, useSpirv: bool) =
+  ## The sprite material samples its texture from set 1 while the Scene block
+  ## stays in set 0: the multi-set descriptor path.
+  var program = materialProgram(msSprite)
+  var quad = [
+    -1.0'f32, -1.0'f32, 0.0'f32, 0.0'f32, 0.0'f32, 1.0'f32, 1.0'f32, 1.0'f32, 1.0'f32,
+    1.0'f32, -1.0'f32, 0.0'f32, 1.0'f32, 0.0'f32, 1.0'f32, 1.0'f32, 1.0'f32, 1.0'f32,
+    1.0'f32, 1.0'f32, 0.0'f32, 1.0'f32, 1.0'f32, 1.0'f32, 1.0'f32, 1.0'f32, 1.0'f32,
+    -1.0'f32, 1.0'f32, 0.0'f32, 0.0'f32, 1.0'f32, 1.0'f32, 1.0'f32, 1.0'f32, 1.0'f32]
+  let indices = [0'u32, 1, 2, 0, 2, 3]
+  let layout = VertexLayout(stride: 36, attributes: @[
+    VertexAttribute(location: 0, format: fmtR32G32B32Float, offset: 0),
+    VertexAttribute(location: 2, format: fmtR32G32Float, offset: 12),
+    VertexAttribute(location: 3, format: fmtR32G32B32A32Float, offset: 20)])
+
+  let vertexBuffer = createBuffer(device, BufferDesc(
+    size: uint64(sizeof(quad)), usage: buVertex), addr quad[0])
+  let indexBuffer = createBuffer(device, BufferDesc(
+    size: uint64(sizeof(indices)), usage: buIndex), addr indices[0])
+
+  # A uniform 2x2 texture: nearest sampling ties are then harmless.
+  var texels: array[16, uint8]
+  for i in 0 ..< 4:
+    texels[i * 4 + 0] = 100
+    texels[i * 4 + 1] = 150
+    texels[i * 4 + 2] = 200
+    texels[i * 4 + 3] = 255
+  let texture = createTexture(device, TextureDesc(
+    width: 2, height: 2, format: fmtR8G8B8A8Unorm, usage: uint32(tuSampled),
+    minFilter: fNearest, magFilter: fNearest, wrap: wmClampToEdge,
+    sampleCount: 1), addr texels[0])
+
+  let camera = Camera(eye: [0.0'f32, 0.0'f32, 3.0'f32],
+                      center: [0.0'f32, 0.0'f32, 0.0'f32],
+                      up: [0.0'f32, 1.0'f32, 0.0'f32],
+                      fovY: 60.0'f32 * PI / 180.0'f32,
+                      nearPlane: 0.1'f32, farPlane: 100.0'f32)
+  var scene = MaterialSceneUniforms(
+    viewProj: camera.viewProjection(1.0'f32), model: identity(),
+    baseColor: [0.5'f32, 1.0, 0.8, 1.0], lightDir: [0.4'f32, 0.8, 0.6, 0.2])
+  let sceneBuffer = createBuffer(device, BufferDesc(
+    size: uint64(sizeof(scene)), usage: buUniform), addr scene)
+
+  let vertexShader = createShader(device, ShaderDesc(
+    stage: ssVertex,
+    glslSource: (if useSpirv: "" else: glslForGl(program.vertex.glsl)),
+    spirv: (if useSpirv: cast[pointer](unsafeAddr program.vertex.spirv[0]) else: nil),
+    spirvSize: (if useSpirv: program.vertex.spirv.len * sizeof(uint32) else: 0)))
+  let fragmentShader = createShader(device, ShaderDesc(
+    stage: ssFragment,
+    glslSource: (if useSpirv: "" else: glslForGl(program.fragment.glsl)),
+    spirv: (if useSpirv: cast[pointer](unsafeAddr program.fragment.spirv[0]) else: nil),
+    spirvSize: (if useSpirv: program.fragment.spirv.len * sizeof(uint32) else: 0)))
+  doAssert uint32(vertexShader) != 0 and uint32(fragmentShader) != 0
+
+  let pipeline = createPipeline(device, PipelineDesc(
+    vertexShader: vertexShader, fragmentShader: fragmentShader,
+    vertexLayout: layout, topology: tpTriangleList, cullMode: cmNone,
+    frontFace: ffCounterClockwise, depthTest: true, depthWrite: true,
+    depthCompare: coLess, blendMode: bmOpaque, colorFormat: fmtR8G8B8A8Unorm,
+    depthFormat: fmtD24UnormS8UInt, sampleCount: 4, descriptorSetCount: 2,
+    descriptorBindings: @[
+      DescriptorBinding(binding: 0, `type`: dtUniformBuffer,
+                        stages: ShaderStageVertex or ShaderStageFragment,
+                        setIndex: 0),
+      DescriptorBinding(binding: 0, `type`: dtTexture,
+                        stages: ShaderStageFragment, setIndex: 1)]))
+  doAssert uint32(pipeline) != 0
+
+  let target = createRenderTarget(device, RenderTargetDesc(
+    width: MaterialSize, height: MaterialSize,
+    colorFormat: fmtR8G8B8A8Unorm, depthFormat: fmtD24UnormS8UInt,
+    sampleCount: 4))
+  let color = colorTexture(target)
+  let depth = depthTexture(target)
+  let resolved = resolveTexture(target)
+  let list = createCommandList(device)
+  cmdBegin(list)
+  cmdBeginPass(list, colorDepthPass(color, depth, [0.0'f32, 0.0, 0.0, 1.0]))
+  cmdBindPipeline(list, pipeline)
+  cmdBindVertexBuffer(list, vertexBuffer)
+  cmdBindIndexBuffer(list, indexBuffer)
+  cmdBindUniformBufferSet(list, 0, 0, sceneBuffer, 0, uint64(sizeof(scene)))
+  cmdBindTextureSet(list, 1, 0, texture)
+  cmdDrawIndexed(list, 6)
+  cmdEndPass(list)
+  cmdEnd(list)
+  submit(device, list)
+  doAssert resolve(target)
+  var pixels: array[MaterialSize * MaterialSize * 4, uint8]
+  doAssert readTexture(device, resolved, addr pixels[0], pixels.len)
+  let center = ((MaterialSize div 2) * MaterialSize + MaterialSize div 2) * 4
+  # texel (100,150,200) * baseColor (0.5,1.0,0.8).
+  checkPixel(pixels, center, [50, 150, 160], "sprite")
+  waitIdle(device)
+  destroyCommandList(list)
+  destroyRenderTarget(target)
+  destroyPipeline(pipeline)
+  destroyShader(vertexShader)
+  destroyShader(fragmentShader)
+  destroyBuffer(sceneBuffer)
+  destroyTexture(texture)
+  destroyBuffer(indexBuffer)
+  destroyBuffer(vertexBuffer)
+
 proc paintedMaxX(pixels: openArray[uint8]): int =
   for y in 0 ..< MaterialSize:
     for x in 0 ..< MaterialSize:
@@ -617,6 +722,10 @@ materialChecks(vkDevice, useSpirv = true)
 skinnedCheck(vkDevice, useSpirv = true)
 skinnedCheck(glDevice, useSpirv = false)
 echo "t_scene3d: material library (unlit/lambert/lambert+vc/skinned) OK"
+
+spriteCheck(glDevice, useSpirv = false)
+spriteCheck(vkDevice, useSpirv = true)
+echo "t_scene3d: sprite material with set 1 texture OK"
 
 destroyDevice(vkDevice)
 destroyDevice(glDevice)

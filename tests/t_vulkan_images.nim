@@ -41,7 +41,9 @@ import text
 import ref_raster
 
 import rhi_vk_stream
-import rhi_ui except uiFill, uiBlend, uiText, uiTextWidth, uiTextHeight
+import rhi_ui
+import rhi_2d_core
+import rhi_core except Texture
 
 const
   RepoRoot = parentDir(parentDir(currentSourcePath()))
@@ -587,6 +589,7 @@ block sceneChecks:
 when HasDevice:
   import rhi_vk_device
   import rhi_vk_present
+  import rhi_vk
   {.passL: "-lvulkan".}
 
   proc bvkInit(width, height: cint, arena: pointer,
@@ -621,6 +624,9 @@ when HasDevice:
                            cast[pointer](cast[uint](arena) +
                                          uint(ArenaSize div 2)),
                            csize_t(ArenaSize div 2)) == 1
+    # The core adapter shares the Vulkan device initialised above.
+    let adapterDevice = createVulkanCoreDevice()
+    doAssert uint32(adapterDevice) != 0
     var worst = 0
     var worstScene = ""
     var diverged: seq[string]
@@ -644,6 +650,29 @@ when HasDevice:
       doAssert bvkPresentHeadless(0, addr actual.pixels[0],
                                   addr outW, addr outH) == 1
       doAssert int(outW) == scene.width and int(outH) == scene.height
+      # The same stream through the core adapter, compared byte for byte with
+      # the bvk_* path before the oracle repack below.
+      block adapterCompare:
+        let twoD = initTwoDCore(adapterDevice, scene.width, scene.height)
+        doAssert twoD != nil
+        for i, tex in scene.textures:
+          doAssert twoD.setTexture(i, tex.width, tex.height, addr tex.pixels[0])
+        twoD.beginFrame(scene.clear and 0x00FFFFFF'u32)
+        doAssert twoD.draw(addr scene.cmds[0], scene.cmds.len) == scene.cmds.len
+        let adapted = twoD.endFrame()
+        doAssert adapted.len == actual.pixels.len * 4
+        let raw = cast[ptr UncheckedArray[uint8]](addr actual.pixels[0])
+        var adapterDiff = 0
+        var adapterBad = 0
+        for i in 0 ..< adapted.len:
+          let diff = abs(int(raw[i]) - int(adapted[i]))
+          adapterDiff = max(adapterDiff, diff)
+          if diff > 1: inc adapterBad
+        echo scene.name, ": adapter max channel diff ", adapterDiff,
+             ", bytes > 1: ", adapterBad
+        doAssert adapterDiff <= 1, scene.name & ": adapter differs by " &
+          $adapterDiff
+        shutdownTwoDCore(twoD)
       # RGBA8 bytes from the device -> 0xAARRGGBB words for the oracle.
       for i in 0 ..< actual.pixels.len:
         let q = actual.pixels[i]
@@ -690,6 +719,7 @@ when HasDevice:
       if diff > worst:
         worst = diff
         worstScene = scene.name
+    destroyDevice(adapterDevice)
     bvkShutdown()
     doAssert diverged.len == 0,
       "scenes diverged from the oracle: " & diverged.join(", ") &
