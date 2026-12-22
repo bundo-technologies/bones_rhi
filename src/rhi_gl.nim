@@ -34,6 +34,8 @@ const
   GL_DEPTH_COMPONENT = 0x1902'u32
   GL_UNSIGNED_BYTE = 0x1401'u32
   GL_UNSIGNED_INT = 0x1405'u32
+  GL_RGBA32UI = 0x8D70'u32
+  GL_RGBA_INTEGER = 0x8D99'u32
   GL_FLOAT = 0x1406'u32
   GL_UNSIGNED_INT_24_8 = 0x84FA'u32
   GL_TEXTURE_MIN_FILTER = 0x2801'u32
@@ -50,6 +52,12 @@ const
   GL_READ_FRAMEBUFFER_BINDING = 0x8CAA'u32
   GL_DRAW_FRAMEBUFFER_BINDING = 0x8CA6'u32
   GL_COLOR_ATTACHMENT0 = 0x8CE0'u32
+  GL_COLOR_ATTACHMENT1 = 0x8CE1'u32
+  GL_COLOR_ATTACHMENT2 = 0x8CE2'u32
+  GL_COLOR_ATTACHMENT3 = 0x8CE3'u32
+  GL_FRONT_AND_BACK = 0x0408'u32
+  GL_LINE = 0x1B01'u32
+  GL_FILL = 0x1B02'u32
   GL_DEPTH_STENCIL_ATTACHMENT = 0x821A'u32
   GL_DEPTH_ATTACHMENT = 0x8D00'u32
   GL_FRAMEBUFFER_COMPLETE = 0x8CD5'u32
@@ -109,6 +117,8 @@ type
     deleteTextures: proc(n: int32, textures: ptr uint32) {.cdecl.}
     genFramebuffers: proc(n: int32, framebuffers: ptr uint32) {.cdecl.}
     bindFramebuffer: proc(target: uint32, framebuffer: uint32) {.cdecl.}
+    drawBuffers: proc(n: int32, buffers: ptr uint32) {.cdecl.}
+    polygonMode: proc(face: uint32, mode: uint32) {.cdecl.}
     framebufferTexture2D: proc(target: uint32, attachment: uint32,
                               textarget: uint32, texture: uint32,
                               level: int32) {.cdecl.}
@@ -133,6 +143,7 @@ type
     deleteVertexArrays: proc(n: int32, arrays: ptr uint32) {.cdecl.}
     enableVertexAttribArray: proc(index: uint32) {.cdecl.}
     disableVertexAttribArray: proc(index: uint32) {.cdecl.}
+    vertexAttribIPointer: proc(index: uint32, size: int32, typ: uint32, stride: int32, pointer: pointer) {.cdecl.}
     vertexAttribPointer: proc(index: uint32, size: int32, typ: uint32,
                               normalized: uint8, stride: int32,
                               pointer: pointer) {.cdecl.}
@@ -188,6 +199,8 @@ proc loadGl(loader: GlLoader, user: pointer): bool =
   lp(deleteTextures, "glDeleteTextures")
   lp(genFramebuffers, "glGenFramebuffers")
   lp(bindFramebuffer, "glBindFramebuffer")
+  lp(drawBuffers, "glDrawBuffers")
+  lp(polygonMode, "glPolygonMode")
   lp(framebufferTexture2D, "glFramebufferTexture2D")
   lp(checkFramebufferStatus, "glCheckFramebufferStatus")
   lp(deleteFramebuffers, "glDeleteFramebuffers")
@@ -208,6 +221,7 @@ proc loadGl(loader: GlLoader, user: pointer): bool =
   lp(deleteVertexArrays, "glDeleteVertexArrays")
   lp(enableVertexAttribArray, "glEnableVertexAttribArray")
   lp(disableVertexAttribArray, "glDisableVertexAttribArray")
+  lp(vertexAttribIPointer, "glVertexAttribIPointer")
   lp(vertexAttribPointer, "glVertexAttribPointer")
   lp(viewport, "glViewport")
   lp(depthRange, "glDepthRange")
@@ -301,6 +315,8 @@ proc attributeFormat(format: Format, components: var int32, typ: var uint32,
   of fmtR32G32Float: components = 2; true
   of fmtR32G32B32Float: components = 3; true
   of fmtR32G32B32A32Float: components = 4; true
+  of fmtR32G32B32A32UInt:
+    components = 4; typ = GL_UNSIGNED_INT; true
   else: false
 
 proc clampSampleCount(requested: uint32): uint32 =
@@ -606,18 +622,31 @@ proc setViewport(cl: GlCommandList, vp: Viewport) =
 
 method cmdBeginPass*(cl: GlCommandList, desc: RenderPassDesc) =
   cl.inPass = false
-  if uint32(desc.colorTarget) != 0:
-    let color = GlTexture(textureObject(desc.colorTarget))
+  let targets = colorTargetList(desc)
+  if targets.len > 0:
+    let color = GlTexture(textureObject(targets[0]))
     if color == nil or color.id == 0:
       gGl.bindFramebuffer(GL_FRAMEBUFFER, 0)
       return
     if cl.passFramebuffer == 0:
       gGl.genFramebuffers(1, addr cl.passFramebuffer)
     gGl.bindFramebuffer(GL_FRAMEBUFFER, cl.passFramebuffer)
-    let colorTargetType = if color.samples > 1: GL_TEXTURE_2D_MULTISAMPLE
-                          else: GL_TEXTURE_2D
-    gGl.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                            colorTargetType, color.id, 0)
+    var drawBuffers: array[4, uint32]
+    for i, target in targets:
+      let attachment = GlTexture(textureObject(target))
+      if attachment == nil or attachment.id == 0:
+        gGl.bindFramebuffer(GL_FRAMEBUFFER, 0)
+        return
+      let targetType = if attachment.samples > 1: GL_TEXTURE_2D_MULTISAMPLE
+                       else: GL_TEXTURE_2D
+      gGl.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + uint32(i),
+                              targetType, attachment.id, 0)
+      drawBuffers[i] = GL_COLOR_ATTACHMENT0 + uint32(i)
+    # Detach stale attachments from a previous, wider pass.
+    for i in targets.len ..< 4:
+      gGl.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + uint32(i),
+                              GL_TEXTURE_2D, 0, 0)
+    gGl.drawBuffers(int32(targets.len), addr drawBuffers[0])
     if uint32(desc.depthTarget) != 0:
       let depth = GlTexture(textureObject(desc.depthTarget))
       if depth != nil and depth.id != 0:
@@ -669,9 +698,15 @@ proc applyVertexLayout(cl: GlCommandList) =
     if not attributeFormat(attribute.format, components, typ, normalized):
       continue
     gGl.enableVertexAttribArray(attribute.location)
-    gGl.vertexAttribPointer(attribute.location, components, typ, normalized,
-                            int32(cl.pipeline.desc.vertexLayout.stride),
-                            cast[pointer](uint(attribute.offset)))
+    let stride = int32(cl.pipeline.desc.vertexLayout.stride)
+    let offset = cast[pointer](uint(attribute.offset))
+    if attribute.format == fmtR32G32B32A32UInt:
+      # Integer shader inputs (uvec4) need the integer pointer variant.
+      gGl.vertexAttribIPointer(attribute.location, components, typ, stride,
+                               offset)
+    else:
+      gGl.vertexAttribPointer(attribute.location, components, typ, normalized,
+                              stride, offset)
 
 method cmdBindPipeline*(cl: GlCommandList, p: CorePipeline) =
   let pipeline = GlPipeline(p)
@@ -693,6 +728,7 @@ method cmdBindPipeline*(cl: GlCommandList, p: CorePipeline) =
     gGl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
   else:
     gGl.disable(GL_BLEND)
+  gGl.polygonMode(GL_FRONT_AND_BACK, if desc.wireframe: GL_LINE else: GL_FILL)
   applyVertexLayout(cl)
 
 method cmdBindVertexBuffer*(cl: GlCommandList, b: CoreBuffer) =

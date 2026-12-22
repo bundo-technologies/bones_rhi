@@ -1739,12 +1739,19 @@ proc bvkPacingUpdate(done: uint64) =
       g.refreshNs = bvkSampleMedian()
   g.lastPresentNs = done
 
-proc bvkPresentSwapchain(framebufferId: int): bool =
-  if g.swapchain == nil or framebufferId < 0 or
-     framebufferId >= BvkMaxFramebuffers or
-     not g.framebuffers[framebufferId].used:
+proc bvkPresentImage(framebufferId: int, source: VkImage, sourceW,
+                     sourceH: int): bool =
+  ## Presents `source` (or the framebuffer image when source is nil) on the
+  ## attached swapchain. The source must be in TRANSFER_SRC layout.
+  if g.swapchain == nil:
     return false
-  let fb = addr g.framebuffers[framebufferId]
+  if source == nil and (framebufferId < 0 or
+                        framebufferId >= BvkMaxFramebuffers or
+                        not g.framebuffers[framebufferId].used):
+    return false
+  let srcImage = if source != nil: source else: g.framebuffers[framebufferId].image
+  let srcWidth = if source != nil: sourceW else: g.framebuffers[framebufferId].width
+  let srcHeight = if source != nil: sourceH else: g.framebuffers[framebufferId].height
   let slot = int(g.presentFrame mod uint64(BvkFramesInFlight))
   let now = bvkMonotonicNs()
   if bvkFormatIsSrgb(g.swapchainFormat):
@@ -1768,7 +1775,7 @@ proc bvkPresentSwapchain(framebufferId: int): bool =
       inc g.surfaceOutOfDate
     else:
       inc g.surfaceSuboptimal
-    if not bvkSwapchainCreate(fb.width, fb.height):
+    if not bvkSwapchainCreate(srcWidth, srcHeight):
       return false
     acquired = vkAcquireNextImageKHR(g.device, g.swapchain, uint64.high,
                                      g.imageAvailable[slot], nil,
@@ -1796,13 +1803,13 @@ proc bvkPresentSwapchain(framebufferId: int): bool =
   blit.srcSubresource.aspectMask = uint32(VK_IMAGE_ASPECT_COLOR_BIT)
   blit.srcSubresource.layerCount = 1
   blit.srcOffsets[0] = VkOffset3D(x: 0, y: 0, z: 0)
-  blit.srcOffsets[1] = VkOffset3D(x: int32(fb.width), y: int32(fb.height), z: 1)
+  blit.srcOffsets[1] = VkOffset3D(x: int32(srcWidth), y: int32(srcHeight), z: 1)
   blit.dstSubresource.aspectMask = uint32(VK_IMAGE_ASPECT_COLOR_BIT)
   blit.dstSubresource.layerCount = 1
   blit.dstOffsets[0] = VkOffset3D(x: 0, y: 0, z: 0)
   blit.dstOffsets[1] = VkOffset3D(x: int32(g.swapchainWidth),
                                  y: int32(g.swapchainHeight), z: 1)
-  vkCmdBlitImage(command, fb.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+  vkCmdBlitImage(command, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                  g.swapchainImages[int(imageIndex)],
                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, addr blit,
                  VK_FILTER_NEAREST)
@@ -1907,11 +1914,24 @@ proc bvkPresentSwapchain(framebufferId: int): bool =
       inc g.surfaceOutOfDate
     else:
       inc g.surfaceSuboptimal
-    return bvkSwapchainCreate(fb.width, fb.height)
+    return bvkSwapchainCreate(srcWidth, srcHeight)
   if presented != VK_SUCCESS:
     discard bvkCheck(presented, BvkRePresent, "vkQueuePresentKHR")
     return false
   true
+
+proc bvkPresentSwapchain(framebufferId: int): bool =
+  bvkPresentImage(framebufferId, nil, 0, 0)
+
+proc bvkSwapchainAttached*(): bool =
+  g.swapchain != nil
+
+proc bvkPresentCoreImage*(image: VkImage, width, height: int): bool =
+  ## Present an image produced outside the 2D framebuffer path (the core
+  ## layer), reusing the same swapchain, pacing and capture code.
+  if image == nil or width <= 0 or height <= 0:
+    return false
+  bvkPresentImage(-1, image, width, height)
 
 proc bvkSurfaceStats(stats: ptr BvkSurfaceStats) =
   if stats == nil:

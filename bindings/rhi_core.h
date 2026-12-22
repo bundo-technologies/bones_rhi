@@ -55,7 +55,8 @@ typedef enum RhiFormat {
   RHI_FORMAT_R32G32B32_FLOAT = 6,
   RHI_FORMAT_R32G32B32A32_FLOAT = 7,
   RHI_FORMAT_D24_UNORM_S8_UINT = 8,
-  RHI_FORMAT_D32_FLOAT = 9
+  RHI_FORMAT_D32_FLOAT = 9,
+  RHI_FORMAT_R32G32B32A32_UINT = 10
 } RhiFormat;
 
 typedef enum RhiBufferUsage {
@@ -232,6 +233,9 @@ typedef struct RhiCoreRenderPassDesc {
   RhiLoadOp depthLoadOp;
   RhiStoreOp depthStoreOp;
   RhiCoreClearValue clear;
+  /* Appended for MRT. colorTargetCount 0 keeps colorTarget. */
+  uint32_t colorTargetCount;
+  RhiTexture colorTargets[4];
 } RhiCoreRenderPassDesc;
 
 /* ---- device ---------------------------------------------------------- */
@@ -287,6 +291,9 @@ void rhi_core_destroy_pipeline(RhiPipeline pipeline);
 
 int rhi_core_read_texture(RhiDevice device, RhiTexture texture,
                          void *outData, size_t outSize);
+
+/* Present a texture through the backend swapchain (0 when none is attached). */
+int rhi_core_present(RhiDevice device, RhiTexture texture);
 
 /* ---- command list ---------------------------------------------------- */
 

@@ -9,6 +9,8 @@
 import std/os
 
 import rhi_types
+import rhi_core
+import rhi_vk
 import rhi_vk_stream
 import rhi_vk_device
 import rhi_vk_present
@@ -163,6 +165,22 @@ doAssert bvkPresentationHz(60) == 1
 bvkSurfaceStats(addr stats)
 doAssert stats.presents >= 12
 echo "t_vk_window: presents after 30/60 Hz switch ", stats.presents
+
+# The core layer presents through the same swapchain/device.
+block corePresent:
+  let coreDevice = createVulkanCoreDevice()
+  doAssert uint32(coreDevice) != 0
+  var coreTexels = [0xFFFFFFFF'u32, 0xFFFFFFFF'u32,
+                    0xFFFFFFFF'u32, 0xFFFFFFFF'u32]
+  let coreTexture = createTexture(coreDevice, TextureDesc(
+    width: 2, height: 2, format: fmtR8G8B8A8Unorm, usage: uint32(tuSampled),
+    minFilter: fNearest, magFilter: fNearest, wrap: wmClampToEdge,
+    sampleCount: 1), addr coreTexels[0])
+  doAssert uint32(coreTexture) != 0
+  doAssert present(coreDevice, coreTexture)
+  destroyTexture(coreTexture)
+  destroyDevice(coreDevice)
+  echo "t_vk_window: core present OK"
 
 bvkDetachSurface()
 bvkShutdown()

@@ -38,8 +38,18 @@ type
     indexBuffer*: Buffer
     indexCount*: uint32
 
+  MaterialSceneUniforms* = object
+    ## std140 layout of the material library's Scene block:
+    ##   mat4 viewProj; mat4 model; vec4 baseColor; vec4 lightDir;
+    ## lightDir.xyz points towards the light, lightDir.w is the ambient term.
+    viewProj*: Mat4
+    model*: Mat4
+    baseColor*: array[4, float32]
+    lightDir*: array[4, float32]
+
 static:
   doAssert sizeof(FrameUniforms) == 160
+  doAssert sizeof(MaterialSceneUniforms) == 160
 
 proc identity*(): Mat4 =
   result[0] = 1
@@ -137,6 +147,29 @@ proc pos3Layout*(): VertexLayout =
   VertexLayout(stride: 12, attributes: @[
     VertexAttribute(location: 0, format: fmtR32G32B32Float, offset: 0)])
 
+proc pos3Normal3Color4Layout*(): VertexLayout =
+  ## Stride 40: position (0), normal (1), colour (3).
+  VertexLayout(stride: 40, attributes: @[
+    VertexAttribute(location: 0, format: fmtR32G32B32Float, offset: 0),
+    VertexAttribute(location: 1, format: fmtR32G32B32Float, offset: 12),
+    VertexAttribute(location: 3, format: fmtR32G32B32A32Float, offset: 24)])
+
+proc pos3Color4Layout*(): VertexLayout =
+  ## Stride 40: position (0), colour (3); normal bytes are skipped.
+  VertexLayout(stride: 40, attributes: @[
+    VertexAttribute(location: 0, format: fmtR32G32B32Float, offset: 0),
+    VertexAttribute(location: 3, format: fmtR32G32B32A32Float, offset: 24)])
+
+proc skinnedLayout*(): VertexLayout =
+  ## Stride 72: position (0), normal (1), colour (3), bone indices (4, uvec4),
+  ## bone weights (5, vec4).
+  VertexLayout(stride: 72, attributes: @[
+    VertexAttribute(location: 0, format: fmtR32G32B32Float, offset: 0),
+    VertexAttribute(location: 1, format: fmtR32G32B32Float, offset: 12),
+    VertexAttribute(location: 3, format: fmtR32G32B32A32Float, offset: 24),
+    VertexAttribute(location: 4, format: fmtR32G32B32A32UInt, offset: 40),
+    VertexAttribute(location: 5, format: fmtR32G32B32A32Float, offset: 56)])
+
 proc pos3Normal3Uv2Layout*(): VertexLayout =
   VertexLayout(stride: 32, attributes: @[
     VertexAttribute(location: 0, format: fmtR32G32B32Float, offset: 0),
@@ -204,3 +237,13 @@ proc cubeMesh*(): tuple[vertices: seq[float32], indices: seq[uint32]] =
     let first = uint32(vertexBase)
     result.indices.add [first, first + 1, first + 2, first, first + 2, first + 3]
     vertexBase += 4
+
+proc cubePos3Normal3Color4*(color: array[4, float32]): seq[float32] =
+  ## The cube mesh with a constant vertex colour, stride 40.
+  let (vertices, _) = cubeMesh()
+  var i = 0
+  while i + 8 <= vertices.len:
+    result.add [vertices[i], vertices[i + 1], vertices[i + 2],
+                vertices[i + 3], vertices[i + 4], vertices[i + 5],
+                color[0], color[1], color[2], color[3]]
+    i += 8

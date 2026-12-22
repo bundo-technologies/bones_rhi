@@ -30,6 +30,7 @@ type
     fmtR32G32B32A32Float = 7
     fmtD24UnormS8UInt = 8
     fmtD32Float = 9
+    fmtR32G32B32A32UInt = 10   ## integer vertex attribute (bone indices)
 
   BufferUsage* = enum
     buVertex = 0
@@ -171,6 +172,9 @@ type
     depthFormat*: Format
     sampleCount*: uint32       ## pipeline rasterization samples (0 = 1)
     descriptorBindings*: seq[DescriptorBinding]
+    colorFormats*: array[4, Format] ## MRT formats (colorFormatCount > 0)
+    colorFormatCount*: uint32
+    wireframe*: bool           ## polygon mode LINE where the backend can
 
   Viewport* = object
     x*, y*, width*, height*: float32
@@ -188,6 +192,25 @@ type
     depthLoadOp*: LoadOp
     depthStoreOp*: StoreOp
     clear*: ClearValue
+    colorTargets*: array[4, Texture] ## MRT targets (colorTargetCount > 0)
+    colorTargetCount*: uint32
+
+proc colorTargetList*(desc: RenderPassDesc): seq[Texture] =
+  ## The pass's colour attachments: the MRT array when a count is set, the
+  ## legacy single target otherwise.
+  if desc.colorTargetCount > 0:
+    for i in 0 ..< min(int(desc.colorTargetCount), 4):
+      result.add desc.colorTargets[i]
+  elif uint32(desc.colorTarget) != 0:
+    result.add desc.colorTarget
+
+proc colorFormatList*(desc: PipelineDesc): seq[Format] =
+  ## The pipeline's colour attachment formats, same rule as the targets.
+  if desc.colorFormatCount > 0:
+    for i in 0 ..< min(int(desc.colorFormatCount), 4):
+      result.add desc.colorFormats[i]
+  elif desc.colorFormat != fmtUndefined:
+    result.add desc.colorFormat
 
 # ---------------------------------------------------------------------------
 # Backend object model. A backend subclasses CoreDevice (and the resource
@@ -238,6 +261,7 @@ method createCommandList*(d: CoreDevice): CoreCommandList {.base.} = nil
 method submit*(d: CoreDevice, cl: CoreCommandList) {.base.} = discard
 method readTexture*(d: CoreDevice, t: CoreTexture, outData: pointer,
                     outSize: int): bool {.base.} = false
+method present*(d: CoreDevice, t: CoreTexture): bool {.base.} = false
 
 method bufferSize*(b: CoreBuffer): uint64 {.base.} = 0
 method bufferNative*(b: CoreBuffer): uint {.base.} = 0
@@ -460,6 +484,13 @@ proc readTexture*(d: Device, t: Texture, outData: pointer,
   if dev == nil or obj == nil: false
   else: dev.readTexture(obj, outData, outSize)
 
+proc present*(d: Device, t: Texture): bool =
+  ## Presents a texture through the backend's swapchain, when one is attached.
+  let dev = deviceOf(d)
+  let tex = textureOf(t)
+  if dev == nil or tex == nil: false
+  else: dev.present(tex)
+
 proc createCommandList*(d: Device): CommandList =
   let dev = deviceOf(d)
   if dev == nil: return CommandList(0)
@@ -589,6 +620,9 @@ type
     descriptorBindingCount*: uint32
     descriptorBindings*: ptr RhiCoreDescriptorBinding
     sampleCount*: uint32
+    colorFormatCount*: uint32
+    colorFormats*: array[4, cint]
+    wireframe*: cint
 
   RhiCoreViewport* {.bycopy.} = object
     x*, y*, width*, height*, minDepth*, maxDepth*: float32
@@ -601,6 +635,8 @@ type
     colorTarget*, depthTarget*: uint32
     colorLoadOp*, colorStoreOp*, depthLoadOp*, depthStoreOp*: cint
     clear*: RhiCoreClearValue
+    colorTargetCount*: uint32
+    colorTargets*: array[4, uint32]
 
 proc name(s: cstring): string =
   if s != nil: $s else: ""
@@ -686,6 +722,10 @@ proc toPipelineDesc(s: RhiCorePipelineDesc): PipelineDesc =
   result.colorFormat = toFormat(s.colorFormat)
   result.depthFormat = toFormat(s.depthFormat)
   result.sampleCount = s.sampleCount
+  result.colorFormatCount = s.colorFormatCount
+  for i in 0 ..< 4:
+    result.colorFormats[i] = toFormat(s.colorFormats[i])
+  result.wireframe = s.wireframe != 0
   if s.descriptorBindings != nil:
     let bindings = cast[ptr UncheckedArray[RhiCoreDescriptorBinding]](
       s.descriptorBindings)
@@ -700,7 +740,7 @@ proc toViewport(s: RhiCoreViewport): Viewport =
            minDepth: s.minDepth, maxDepth: s.maxDepth)
 
 proc toRenderPassDesc(s: RhiCoreRenderPassDesc): RenderPassDesc =
-  RenderPassDesc(colorTarget: Texture(s.colorTarget),
+  result = RenderPassDesc(colorTarget: Texture(s.colorTarget),
                  depthTarget: Texture(s.depthTarget),
                  colorLoadOp: toLoadOp(s.colorLoadOp),
                  colorStoreOp: toStoreOp(s.colorStoreOp),
@@ -709,6 +749,9 @@ proc toRenderPassDesc(s: RhiCoreRenderPassDesc): RenderPassDesc =
                  clear: ClearValue(
                    r: s.clear.r, g: s.clear.g, b: s.clear.b, a: s.clear.a,
                    depth: s.clear.depth, stencil: s.clear.stencil))
+  result.colorTargetCount = s.colorTargetCount
+  for i in 0 ..< 4:
+    result.colorTargets[i] = Texture(s.colorTargets[i])
 
 # The exported names match bindings/rhi_core.h exactly.
 
@@ -831,6 +874,10 @@ proc rhi_core_read_texture(device: uint32, texture: uint32, outData: pointer,
   {.exportc: "rhi_core_read_texture", cdecl.} =
   cint(if readTexture(Device(device), Texture(texture), outData,
                       int(outSize)): 1 else: 0)
+
+proc rhi_core_present(device: uint32, texture: uint32): cint
+  {.exportc: "rhi_core_present", cdecl.} =
+  cint(if present(Device(device), Texture(texture)): 1 else: 0)
 
 proc rhi_core_create_command_list(device: uint32): uint32
   {.exportc: "rhi_core_create_command_list", cdecl.} =

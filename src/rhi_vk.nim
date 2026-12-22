@@ -155,6 +155,8 @@ proc getVertexFormat(format: Format, outFormat: var VkFormat): bool =
     outFormat = VkFormat(VK_FORMAT_R32G32B32_SFLOAT); true
   of fmtR32G32B32A32Float:
     outFormat = VkFormat(VK_FORMAT_R32G32B32A32_SFLOAT); true
+  of fmtR32G32B32A32UInt:
+    outFormat = VkFormat(VK_FORMAT_R32G32B32A32_UINT); true
   else:
     false
 
@@ -223,6 +225,8 @@ type
     textureBindings: seq[TextureBinding]
     passColor: VkCoreTexture
     passDepth: VkCoreTexture
+    passColors: array[4, VkCoreTexture]
+    passColorCount: int
 
 # ---------------------------------------------------------------------------
 # Device
@@ -649,11 +653,17 @@ method createPipeline*(d: VkCoreDevice, desc: PipelineDesc): CorePipeline =
      fragment.module == nil:
     return nil
 
-  var colorFormat = VkFormat(VK_FORMAT_R8G8B8A8_UNORM)
-  var aspect: uint32
-  if desc.colorFormat != fmtUndefined and
-     not getTextureFormat(desc.colorFormat, colorFormat, aspect):
-    return nil
+  let colorFormats = colorFormatList(desc)
+  var colorFormatArray: array[4, VkFormat]
+  var colorFormatCount = 1
+  if colorFormats.len > 0:
+    colorFormatCount = colorFormats.len
+    for i, format in colorFormats:
+      var aspect: uint32
+      if not getTextureFormat(format, colorFormatArray[i], aspect):
+        return nil
+  else:
+    colorFormatArray[0] = VkFormat(VK_FORMAT_R8G8B8A8_UNORM)
   var depthFormat = VkFormat(VK_FORMAT_UNDEFINED)
   if desc.depthFormat != fmtUndefined:
     var depthAspect: uint32
@@ -784,23 +794,24 @@ method createPipeline*(d: VkCoreDevice, desc: PipelineDesc): CorePipeline =
   depthStencil.depthBoundsTestEnable = uint32(VK_FALSE)
   depthStencil.stencilTestEnable = uint32(VK_FALSE)
 
-  var blendAttachment: VkPipelineColorBlendAttachmentState
-  blendAttachment.blendEnable =
-    if desc.blendMode == bmAlphaBlend: uint32(VK_TRUE) else: uint32(VK_FALSE)
-  blendAttachment.srcColorBlendFactor = cint(VK_BLEND_FACTOR_SRC_ALPHA)
-  blendAttachment.dstColorBlendFactor = cint(VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
-  blendAttachment.colorBlendOp = cint(VK_BLEND_OP_ADD)
-  blendAttachment.srcAlphaBlendFactor = cint(VK_BLEND_FACTOR_ONE)
-  blendAttachment.dstAlphaBlendFactor = cint(VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
-  blendAttachment.alphaBlendOp = cint(VK_BLEND_OP_ADD)
-  blendAttachment.colorWriteMask = uint32(VK_COLOR_COMPONENT_R_BIT) or
-    uint32(VK_COLOR_COMPONENT_G_BIT) or uint32(VK_COLOR_COMPONENT_B_BIT) or
-    uint32(VK_COLOR_COMPONENT_A_BIT)
+  var blendAttachments: array[4, VkPipelineColorBlendAttachmentState]
+  for i in 0 ..< colorFormatCount:
+    blendAttachments[i].blendEnable =
+      if desc.blendMode == bmAlphaBlend: uint32(VK_TRUE) else: uint32(VK_FALSE)
+    blendAttachments[i].srcColorBlendFactor = cint(VK_BLEND_FACTOR_SRC_ALPHA)
+    blendAttachments[i].dstColorBlendFactor = cint(VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+    blendAttachments[i].colorBlendOp = cint(VK_BLEND_OP_ADD)
+    blendAttachments[i].srcAlphaBlendFactor = cint(VK_BLEND_FACTOR_ONE)
+    blendAttachments[i].dstAlphaBlendFactor = cint(VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+    blendAttachments[i].alphaBlendOp = cint(VK_BLEND_OP_ADD)
+    blendAttachments[i].colorWriteMask = uint32(VK_COLOR_COMPONENT_R_BIT) or
+      uint32(VK_COLOR_COMPONENT_G_BIT) or uint32(VK_COLOR_COMPONENT_B_BIT) or
+      uint32(VK_COLOR_COMPONENT_A_BIT)
   var colorBlend: VkPipelineColorBlendStateCreateInfo
   colorBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO
   colorBlend.logicOpEnable = uint32(VK_FALSE)
-  colorBlend.attachmentCount = 1
-  colorBlend.pAttachments = addr blendAttachment
+  colorBlend.attachmentCount = uint32(colorFormatCount)
+  colorBlend.pAttachments = addr blendAttachments[0]
 
   var dynamicStates = [cint(VK_DYNAMIC_STATE_VIEWPORT), cint(VK_DYNAMIC_STATE_SCISSOR)]
   var dynamicState: VkPipelineDynamicStateCreateInfo
@@ -810,8 +821,8 @@ method createPipeline*(d: VkCoreDevice, desc: PipelineDesc): CorePipeline =
 
   var renderingInfo: VkPipelineRenderingCreateInfo
   renderingInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO
-  renderingInfo.colorAttachmentCount = 1
-  renderingInfo.pColorAttachmentFormats = cast[pointer](addr colorFormat)
+  renderingInfo.colorAttachmentCount = uint32(colorFormatCount)
+  renderingInfo.pColorAttachmentFormats = cast[pointer](addr colorFormatArray[0])
   renderingInfo.depthAttachmentFormat = depthFormat
 
   var pipelineInfo: VkGraphicsPipelineCreateInfo
@@ -884,6 +895,9 @@ method cmdBegin*(cl: VkCoreCommandList) =
   cl.indexBuffer = nil
   cl.passColor = nil
   cl.passDepth = nil
+  for i in 0 ..< 4:
+    cl.passColors[i] = nil
+  cl.passColorCount = 0
   cl.inPass = false
   cl.ready = false
   var beginInfo: VkCommandBufferBeginInfo
@@ -899,34 +913,39 @@ method cmdEnd*(cl: VkCoreCommandList) =
   cl.ready = code == VK_SUCCESS
 
 method cmdBeginPass*(cl: VkCoreCommandList, desc: RenderPassDesc) =
-  if uint32(desc.colorTarget) == 0:
+  if not cl.recording: return
+  let targets = colorTargetList(desc)
+  if targets.len == 0:
     logVulkan("The Vulkan backend needs an explicit color target")
     return
-  if not cl.recording: return
-  let color = VkCoreTexture(textureObject(desc.colorTarget))
-  if color == nil: return
-  transitionImage(cl.commandBuffer, color.image, color.aspect, color.layout,
-                  cint(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
-                  uint32(VK_ACCESS_MEMORY_WRITE_BIT),
-                  uint32(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT) or
-                  uint32(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT))
-  color.layout = cint(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
-
-  var colorAttachment: VkRenderingAttachmentInfo
-  colorAttachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
-  colorAttachment.imageView = color.view
-  colorAttachment.imageLayout = cint(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
-  colorAttachment.loadOp =
-    if desc.colorLoadOp == loLoad: cint(VK_ATTACHMENT_LOAD_OP_LOAD)
-    elif desc.colorLoadOp == loDontCare: cint(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
-    else: cint(VK_ATTACHMENT_LOAD_OP_CLEAR)
-  colorAttachment.storeOp =
-    if desc.colorStoreOp == soStore: cint(VK_ATTACHMENT_STORE_OP_STORE)
-    else: cint(VK_ATTACHMENT_STORE_OP_DONT_CARE)
-  colorAttachment.clearValue.color.float32[0] = desc.clear.r
-  colorAttachment.clearValue.color.float32[1] = desc.clear.g
-  colorAttachment.clearValue.color.float32[2] = desc.clear.b
-  colorAttachment.clearValue.color.float32[3] = desc.clear.a
+  var colorAttachments: array[4, VkRenderingAttachmentInfo]
+  var firstColor: VkCoreTexture
+  for i, target in targets:
+    let color = VkCoreTexture(textureObject(target))
+    if color == nil: return
+    if i == 0: firstColor = color
+    transitionImage(cl.commandBuffer, color.image, color.aspect, color.layout,
+                    cint(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
+                    uint32(VK_ACCESS_MEMORY_WRITE_BIT),
+                    uint32(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT) or
+                    uint32(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT))
+    color.layout = cint(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+    colorAttachments[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
+    colorAttachments[i].imageView = color.view
+    colorAttachments[i].imageLayout = cint(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+    colorAttachments[i].loadOp =
+      if desc.colorLoadOp == loLoad: cint(VK_ATTACHMENT_LOAD_OP_LOAD)
+      elif desc.colorLoadOp == loDontCare: cint(VK_ATTACHMENT_LOAD_OP_DONT_CARE)
+      else: cint(VK_ATTACHMENT_LOAD_OP_CLEAR)
+    colorAttachments[i].storeOp =
+      if desc.colorStoreOp == soStore: cint(VK_ATTACHMENT_STORE_OP_STORE)
+      else: cint(VK_ATTACHMENT_STORE_OP_DONT_CARE)
+    colorAttachments[i].clearValue.color.float32[0] = desc.clear.r
+    colorAttachments[i].clearValue.color.float32[1] = desc.clear.g
+    colorAttachments[i].clearValue.color.float32[2] = desc.clear.b
+    colorAttachments[i].clearValue.color.float32[3] = desc.clear.a
+    cl.passColors[i] = color
+  cl.passColorCount = targets.len
 
   var depthAttachment: VkRenderingAttachmentInfo
   var hasDepth = false
@@ -958,20 +977,20 @@ method cmdBeginPass*(cl: VkCoreCommandList, desc: RenderPassDesc) =
 
   var renderingInfo: VkRenderingInfo
   renderingInfo.sType = VK_STRUCTURE_TYPE_RENDERING_INFO
-  renderingInfo.renderArea.extent.width = color.desc.width
-  renderingInfo.renderArea.extent.height = color.desc.height
+  renderingInfo.renderArea.extent.width = firstColor.desc.width
+  renderingInfo.renderArea.extent.height = firstColor.desc.height
   renderingInfo.layerCount = 1
-  renderingInfo.colorAttachmentCount = 1
-  renderingInfo.pColorAttachments = addr colorAttachment
+  renderingInfo.colorAttachmentCount = uint32(targets.len)
+  renderingInfo.pColorAttachments = addr colorAttachments[0]
   if hasDepth:
     renderingInfo.pDepthAttachment = addr depthAttachment
   vkCmdBeginRendering(cl.commandBuffer, addr renderingInfo)
-  cl.passColor = color
+  cl.passColor = firstColor
   cl.passDepth = if hasDepth: VkCoreTexture(depthObject) else: nil
   cl.inPass = true
   var viewport: Viewport
-  viewport.width = float32(color.desc.width)
-  viewport.height = float32(color.desc.height)
+  viewport.width = float32(firstColor.desc.width)
+  viewport.height = float32(firstColor.desc.height)
   viewport.maxDepth = 1
   cl.cmdSetViewport(viewport)
 
@@ -980,6 +999,9 @@ method cmdEndPass*(cl: VkCoreCommandList) =
   vkCmdEndRendering(cl.commandBuffer)
   cl.passColor = nil
   cl.passDepth = nil
+  for i in 0 ..< 4:
+    cl.passColors[i] = nil
+  cl.passColorCount = 0
   cl.inPass = false
 
 method cmdSetViewport*(cl: VkCoreCommandList, viewport: Viewport) =
@@ -1085,7 +1107,11 @@ proc bindDescriptors(cl: VkCoreCommandList): bool =
         # A render target or depth texture sampled by a later pass: transition
         # it away from its attachment layout, unless it is an attachment of
         # the pass being recorded.
-        if bound == cl.passColor or bound == cl.passDepth:
+        var isAttachment = bound == cl.passDepth
+        for i in 0 ..< cl.passColorCount:
+          if bound == cl.passColors[i]:
+            isAttachment = true
+        if isAttachment:
           logVulkan("Cannot sample the pass's own attachment")
           return false
         transitionImage(cl.commandBuffer, bound.image, bound.aspect,
@@ -1162,6 +1188,22 @@ method submit*(d: VkCoreDevice, cl: CoreCommandList) =
 # ---------------------------------------------------------------------------
 # Readback
 # ---------------------------------------------------------------------------
+
+method present*(d: VkCoreDevice, t: CoreTexture): bool =
+  ## Presents a core texture on the 2D swapchain (shared device). The texture
+  ## is transitioned to TRANSFER_SRC and blitted by the existing present path.
+  let texture = VkCoreTexture(t)
+  if texture == nil or not bvkSwapchainAttached():
+    return false
+  if not immediateSubmit(d, proc(cmd: VkCommandBuffer) =
+      transitionImage(cmd, texture.image, texture.aspect, texture.layout,
+                      cint(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL),
+                      uint32(VK_ACCESS_MEMORY_WRITE_BIT),
+                      uint32(VK_ACCESS_TRANSFER_READ_BIT))):
+    return false
+  texture.layout = cint(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+  bvkPresentCoreImage(texture.image, int(texture.desc.width),
+                      int(texture.desc.height))
 
 method readTexture*(d: VkCoreDevice, t: CoreTexture, outData: pointer,
                     outSize: int): bool =

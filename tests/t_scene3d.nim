@@ -8,12 +8,13 @@
 ## Skips with exit 0 when there is no DISPLAY (the GL half needs one) or no
 ## Vulkan device.
 
-import std/[math, os]
+import std/[math, os, strutils]
 
 import rhi_core
 import rhi_gl
 import rhi_vk
 import rhi_scene
+import rhi_shader_materials
 import ref_raster3d
 import scene3d_shaders
 
@@ -152,7 +153,7 @@ proc sceneFrame(): FrameUniforms =
                 lightDir: [light[0], light[1], light[2], 0.0'f32],
                 lightColor: [1.0'f32, 1.0'f32, 1.0'f32, 0.0'f32])
 
-proc renderScene(device: Device, useSpirv: bool): seq[uint8] =
+proc renderScene(device: Device, useSpirv: bool, wireframe = false): seq[uint8] =
   let (vertices, indices) = cubeMesh()
   var mesh = createMesh(device, vertices, indices)
   doAssert uint32(mesh.vertexBuffer) != 0
@@ -189,7 +190,7 @@ proc renderScene(device: Device, useSpirv: bool): seq[uint8] =
     topology: tpTriangleList, cullMode: cmNone,
     frontFace: ffCounterClockwise, depthTest: true, depthWrite: true,
     depthCompare: coLess, blendMode: bmOpaque, colorFormat: fmtR8G8B8A8Unorm,
-    depthFormat: fmtD24UnormS8UInt, sampleCount: 4,
+    depthFormat: fmtD24UnormS8UInt, sampleCount: 4, wireframe: wireframe,
     descriptorBindings: @[
       DescriptorBinding(binding: 0, `type`: dtUniformBuffer,
                         stages: ShaderStageVertex or ShaderStageFragment),
@@ -234,6 +235,296 @@ proc renderScene(device: Device, useSpirv: bool): seq[uint8] =
   destroyTexture(texture)
   destroyBuffer(uniforms)
   destroyMesh(mesh)
+
+const
+  MrtVertexGlsl = """#version 450
+layout(location = 0) in vec3 aPos;
+void main() { gl_Position = vec4(aPos, 1.0); }
+"""
+  MrtFragmentGlsl = """#version 450
+layout(location = 0) out vec4 o0;
+layout(location = 1) out vec4 o1;
+layout(location = 2) out vec4 o2;
+void main() {
+  o0 = vec4(1.0, 0.0, 0.0, 1.0);
+  o1 = vec4(0.0, 1.0, 0.0, 1.0);
+  o2 = vec4(0.0, 0.0, 1.0, 1.0);
+}
+"""
+
+proc mrtCheck(device: Device, useSpirv: bool) =
+  ## Three colour attachments + depth, each read back independently.
+  const Size = 16
+  var colors: array[3, Texture]
+  for i in 0 ..< 3:
+    colors[i] = createTexture(device, TextureDesc(
+      width: Size, height: Size, format: fmtR8G8B8A8Unorm,
+      usage: uint32(tuRenderTarget) or uint32(tuSampled),
+      minFilter: fNearest, magFilter: fNearest, wrap: wmClampToEdge,
+      sampleCount: 1))
+    doAssert uint32(colors[i]) != 0
+  let depth = createTexture(device, TextureDesc(
+    width: Size, height: Size, format: fmtD24UnormS8UInt,
+    usage: uint32(tuDepthStencil), sampleCount: 1))
+  doAssert uint32(depth) != 0
+
+  let vertexShader = createShader(device, ShaderDesc(
+    stage: ssVertex, glslSource: (if useSpirv: "" else: MrtVertexGlsl),
+    spirv: (if useSpirv: unsafeAddr MrtVertSpv[0] else: nil),
+    spirvSize: (if useSpirv: MrtVertSpv.len * sizeof(uint32) else: 0)))
+  let fragmentShader = createShader(device, ShaderDesc(
+    stage: ssFragment, glslSource: (if useSpirv: "" else: MrtFragmentGlsl),
+    spirv: (if useSpirv: unsafeAddr MrtFragSpv[0] else: nil),
+    spirvSize: (if useSpirv: MrtFragSpv.len * sizeof(uint32) else: 0)))
+  doAssert uint32(vertexShader) != 0 and uint32(fragmentShader) != 0
+
+  var pipelineDesc = PipelineDesc(
+    vertexShader: vertexShader, fragmentShader: fragmentShader,
+    vertexLayout: pos3Layout(), topology: tpTriangleList, cullMode: cmNone,
+    frontFace: ffCounterClockwise, depthTest: true, depthWrite: true,
+    depthCompare: coLess, blendMode: bmOpaque, depthFormat: fmtD24UnormS8UInt,
+    sampleCount: 1)
+  pipelineDesc.colorFormats = [fmtR8G8B8A8Unorm, fmtR8G8B8A8Unorm,
+                               fmtR8G8B8A8Unorm, fmtUndefined]
+  pipelineDesc.colorFormatCount = 3
+  let pipeline = createPipeline(device, pipelineDesc)
+  doAssert uint32(pipeline) != 0
+
+  var vertices = [-1.0'f32, -1.0'f32, 0.0'f32,
+                  3.0'f32, -1.0'f32, 0.0'f32,
+                  -1.0'f32, 3.0'f32, 0.0'f32]
+  let vertexBuffer = createBuffer(device, BufferDesc(
+    size: uint64(sizeof(vertices)), usage: buVertex), addr vertices[0])
+
+  var pass = RenderPassDesc(
+    depthTarget: depth, colorLoadOp: loClear, colorStoreOp: soStore,
+    depthLoadOp: loClear, depthStoreOp: soStore,
+    clear: ClearValue(r: 0, g: 0, b: 0, a: 1, depth: 1))
+  pass.colorTargets = [colors[0], colors[1], colors[2], Texture(0)]
+  pass.colorTargetCount = 3
+
+  let list = createCommandList(device)
+  cmdBegin(list)
+  cmdBeginPass(list, pass)
+  cmdBindPipeline(list, pipeline)
+  cmdBindVertexBuffer(list, vertexBuffer)
+  cmdDraw(list, 3)
+  cmdEndPass(list)
+  cmdEnd(list)
+  submit(device, list)
+
+  const expected = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
+  for i in 0 ..< 3:
+    var pixels: array[Size * Size * 4, uint8]
+    doAssert readTexture(device, colors[i], addr pixels[0], pixels.len)
+    let center = ((Size div 2) * Size + Size div 2) * 4
+    doAssert abs(int(pixels[center]) - expected[i][0]) <= 1
+    doAssert abs(int(pixels[center + 1]) - expected[i][1]) <= 1
+    doAssert abs(int(pixels[center + 2]) - expected[i][2]) <= 1
+
+  destroyCommandList(list)
+  destroyBuffer(vertexBuffer)
+  destroyPipeline(pipeline)
+  destroyShader(vertexShader)
+  destroyShader(fragmentShader)
+  destroyTexture(depth)
+  for i in 0 ..< 3:
+    destroyTexture(colors[i])
+
+proc paintedCount(pixels: openArray[uint8]): int =
+  var i = 0
+  while i + 3 < pixels.len:
+    if pixels[i] != clearColor[0] or pixels[i + 1] != clearColor[1] or
+       pixels[i + 2] != clearColor[2]:
+      inc result
+    i += 4
+
+const
+  MaterialSize = 64
+  MaterialClear = [0'u8, 0, 0, 255]
+
+proc checkPixel(pixels: openArray[uint8], index: int, expected: array[3, int],
+                what: string) =
+  for c in 0 .. 2:
+    doAssert abs(int(pixels[index + c]) - expected[c]) <= 2,
+      what & ": channel " & $c & " expected " & $expected[c] & " got " &
+      $pixels[index + c]
+
+proc glslForGl(source: string): string =
+  ## The material GLSL is Vulkan-flavoured (`layout(set = N, binding = M)`);
+  ## OpenGL only knows `binding`, which is enough for one-set pipelines.
+  source.replace("set = 0, ", "").replace("set = 1, ", "")
+
+proc materialImage(device: Device, useSpirv: bool, material: MaterialShader,
+                   layout: VertexLayout, vertices: openArray[float32],
+                   indices: openArray[uint32], baseColor: array[4, float32],
+                   bones: pointer = nil, bonesSize: uint64 = 0): seq[uint8] =
+  ## Renders one indexed mesh with a fixed material into a 4x MSAA RGBA8 +
+  ## depth target, resolves it and returns the readback.
+  var program = materialProgram(material)
+  let vertexBuffer = createBuffer(device, BufferDesc(
+    size: uint64(vertices.len * sizeof(float32)), usage: buVertex),
+    unsafeAddr vertices[0])
+  doAssert uint32(vertexBuffer) != 0
+  let indexBuffer = createBuffer(device, BufferDesc(
+    size: uint64(indices.len * sizeof(uint32)), usage: buIndex),
+    unsafeAddr indices[0])
+  let camera = Camera(eye: [0.0'f32, 0.0'f32, 3.0'f32],
+                      center: [0.0'f32, 0.0'f32, 0.0'f32],
+                      up: [0.0'f32, 1.0'f32, 0.0'f32],
+                      fovY: 60.0'f32 * PI / 180.0'f32,
+                      nearPlane: 0.1'f32, farPlane: 100.0'f32)
+  var scene = MaterialSceneUniforms(
+    viewProj: camera.viewProjection(1.0'f32), model: identity(),
+    baseColor: baseColor, lightDir: [0.4'f32, 0.8, 0.6, 0.2])
+  let sceneBuffer = createBuffer(device, BufferDesc(
+    size: uint64(sizeof(scene)), usage: buUniform), addr scene)
+  var boneBuffer: Buffer
+  if bones != nil:
+    boneBuffer = createBuffer(device, BufferDesc(
+      size: bonesSize, usage: buUniform), bones)
+
+  let vertexShader = createShader(device, ShaderDesc(
+    stage: ssVertex,
+    glslSource: (if useSpirv: "" else: glslForGl(program.vertex.glsl)),
+    spirv: (if useSpirv: cast[pointer](unsafeAddr program.vertex.spirv[0])
+            else: nil),
+    spirvSize: (if useSpirv: program.vertex.spirv.len * sizeof(uint32)
+                else: 0)))
+  let fragmentShader = createShader(device, ShaderDesc(
+    stage: ssFragment,
+    glslSource: (if useSpirv: "" else: glslForGl(program.fragment.glsl)),
+    spirv: (if useSpirv: cast[pointer](unsafeAddr program.fragment.spirv[0])
+            else: nil),
+    spirvSize: (if useSpirv: program.fragment.spirv.len * sizeof(uint32)
+                else: 0)))
+  doAssert uint32(vertexShader) != 0 and uint32(fragmentShader) != 0
+
+  var bindings = @[DescriptorBinding(binding: 0, `type`: dtUniformBuffer,
+    stages: ShaderStageVertex or ShaderStageFragment)]
+  if bones != nil:
+    bindings.add DescriptorBinding(binding: 1, `type`: dtUniformBuffer,
+                                   stages: ShaderStageVertex)
+  let pipeline = createPipeline(device, PipelineDesc(
+    vertexShader: vertexShader, fragmentShader: fragmentShader,
+    vertexLayout: layout, topology: tpTriangleList, cullMode: cmNone,
+    frontFace: ffCounterClockwise, depthTest: true, depthWrite: true,
+    depthCompare: coLess, blendMode: bmOpaque, colorFormat: fmtR8G8B8A8Unorm,
+    depthFormat: fmtD24UnormS8UInt, sampleCount: 4,
+    descriptorBindings: bindings))
+  doAssert uint32(pipeline) != 0
+
+  let target = createRenderTarget(device, RenderTargetDesc(
+    width: MaterialSize, height: MaterialSize,
+    colorFormat: fmtR8G8B8A8Unorm, depthFormat: fmtD24UnormS8UInt,
+    sampleCount: 4))
+  doAssert uint32(target) != 0
+  let color = colorTexture(target)
+  let depth = depthTexture(target)
+  let resolved = resolveTexture(target)
+
+  let list = createCommandList(device)
+  cmdBegin(list)
+  cmdBeginPass(list, colorDepthPass(color, depth,
+                                   [0.0'f32, 0.0, 0.0, 1.0]))
+  cmdBindPipeline(list, pipeline)
+  cmdBindVertexBuffer(list, vertexBuffer)
+  cmdBindIndexBuffer(list, indexBuffer)
+  cmdBindUniformBuffer(list, 0, sceneBuffer, 0, uint64(sizeof(scene)))
+  if bones != nil:
+    cmdBindUniformBuffer(list, 1, boneBuffer, 0, bonesSize)
+  cmdDrawIndexed(list, uint32(indices.len))
+  cmdEndPass(list)
+  cmdEnd(list)
+  submit(device, list)
+  doAssert resolve(target)
+
+  result = newSeq[uint8](MaterialSize * MaterialSize * 4)
+  doAssert readTexture(device, resolved, addr result[0], result.len)
+  waitIdle(device)
+  destroyCommandList(list)
+  destroyRenderTarget(target)
+  destroyPipeline(pipeline)
+  destroyShader(vertexShader)
+  destroyShader(fragmentShader)
+  destroyBuffer(sceneBuffer)
+  if bones != nil:
+    destroyBuffer(boneBuffer)
+  destroyBuffer(indexBuffer)
+  destroyBuffer(vertexBuffer)
+
+proc paintedMaxX(pixels: openArray[uint8]): int =
+  for y in 0 ..< MaterialSize:
+    for x in 0 ..< MaterialSize:
+      let i = (y * MaterialSize + x) * 4
+      if pixels[i] != 0 or pixels[i + 1] != 0 or pixels[i + 2] != 0:
+        result = max(result, x)
+
+proc materialChecks(device: Device, useSpirv: bool) =
+  let (_, cubeIndices) = cubeMesh()
+  let vertexColor = [0.5'f32, 1.0, 0.5, 1.0]
+  let cube = cubePos3Normal3Color4(vertexColor)
+  let baseColor = [0.8'f32, 0.6, 0.4, 1.0]
+  let center = ((MaterialSize div 2) * MaterialSize + MaterialSize div 2) * 4
+
+  # unlit: baseColor * vertexColor.
+  let unlit = materialImage(device, useSpirv, msUnlit, pos3Color4Layout(),
+                            cube, cubeIndices, baseColor)
+  checkPixel(unlit, center, [102, 153, 51], "unlit")
+
+  # lambert: baseColor * (ambient + (1 - ambient) * N.L), N = +z at centre.
+  let lambert = materialImage(device, useSpirv, msLambert,
+                              pos3Normal3Color4Layout(), cube, cubeIndices,
+                              baseColor)
+  checkPixel(lambert, center, [132, 99, 66], "lambert")
+
+  # lambert + vertex color.
+  let lambertVc = materialImage(device, useSpirv, msLambertVertexColor,
+                                pos3Normal3Color4Layout(), cube, cubeIndices,
+                                baseColor)
+  checkPixel(lambertVc, center, [66, 99, 33], "lambert + vertex color")
+
+proc skinnedCheck(device: Device, useSpirv: bool) =
+  ## A quad whose right half follows bone 1. Moving that bone must extend the
+  ## painted silhouette to the right; the left half (bone 0) stays put.
+  var quad = newSeq[float32](4 * 18)
+  let xs = [-0.5'f32, 0.5, 0.5, -0.5]
+  let ys = [-0.5'f32, -0.5, 0.5, 0.5]
+  for i in 0 ..< 4:
+    let base = i * 18
+    quad[base] = xs[i]; quad[base + 1] = ys[i]; quad[base + 2] = 0.0
+    quad[base + 3] = 0.0; quad[base + 4] = 0.0; quad[base + 5] = 1.0
+    quad[base + 6] = 1.0; quad[base + 7] = 1.0; quad[base + 8] = 1.0
+    quad[base + 9] = 1.0
+    let bone = if xs[i] < 0: 0'u32 else: 1'u32
+    quad[base + 10] = cast[float32](bone)
+    quad[base + 11] = 0.0
+    quad[base + 12] = 0.0
+    quad[base + 13] = 0.0
+    quad[base + 14] = 1.0
+    quad[base + 15] = 0.0
+    quad[base + 16] = 0.0
+    quad[base + 17] = 0.0
+  let indices = [0'u32, 1, 2, 0, 2, 3]
+  let white = [1.0'f32, 1.0, 1.0, 1.0]
+
+  var rest = newSeq[Mat4](32)
+  for i in 0 ..< 32: rest[i] = identity()
+  var posed = rest
+  posed[1] = translation(0.4'f32, 0.0'f32, 0.0'f32)
+
+  let paletteSize = uint64(rest.len * sizeof(Mat4))
+  let restImage = materialImage(device, useSpirv, msSkinned, skinnedLayout(),
+                                quad, indices, white,
+                                addr rest[0], paletteSize)
+  let posedImage = materialImage(device, useSpirv, msSkinned, skinnedLayout(),
+                                 quad, indices, white,
+                                 addr posed[0], paletteSize)
+  let restRight = paintedMaxX(restImage)
+  let posedRight = paintedMaxX(posedImage)
+  doAssert restRight > 0 and posedRight > restRight + 2,
+    "skinned bone did not move the mesh: rest " & $restRight & " posed " &
+    $posedRight
 
 # ---------------------------------------------------------------------------
 # Run both backends
@@ -305,6 +596,27 @@ echo "t_scene3d: OpenGL and Vulkan match the 3D oracle"
 doAssert interiorMaxDiff(glImage, vkImage, clearColor, 8, oracle.edges) == 0,
   "OpenGL and Vulkan disagree in the interior"
 echo "t_scene3d: OpenGL and Vulkan agree"
+
+# Wireframe is a GL pipeline state; the Vulkan backend has no line polygon
+# mode enabled, so the check runs on GL only.
+block wireframeCheck:
+  let filled = paintedCount(renderScene(glDevice, useSpirv = false))
+  let wire = paintedCount(renderScene(glDevice, useSpirv = false,
+                                      wireframe = true))
+  doAssert wire > 0, "wireframe painted nothing"
+  doAssert wire < filled div 2,
+    "wireframe painted " & $wire & " vs filled " & $filled
+  echo "t_scene3d: wireframe ", wire, " px vs filled ", filled
+
+mrtCheck(glDevice, useSpirv = false)
+mrtCheck(vkDevice, useSpirv = true)
+echo "t_scene3d: MRT (3 colour targets + depth) readback OK"
+
+materialChecks(glDevice, useSpirv = false)
+materialChecks(vkDevice, useSpirv = true)
+skinnedCheck(vkDevice, useSpirv = true)
+skinnedCheck(glDevice, useSpirv = false)
+echo "t_scene3d: material library (unlit/lambert/lambert+vc/skinned) OK"
 
 destroyDevice(vkDevice)
 destroyDevice(glDevice)
