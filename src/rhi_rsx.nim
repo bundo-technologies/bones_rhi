@@ -10,6 +10,7 @@
 ## only (`nim check`), never executed here. On the PS3 it is built by the game.
 
 import rhi_types
+import rhi_core
 import rhi_rsx_gcm
 import rhi_rsx_shaders
 import rhi_ui
@@ -1162,6 +1163,641 @@ proc rhiStats*(): RhiStats =
 
 proc rhiLastError*(): RhiError =
   gLastError
+
+# ---------------------------------------------------------------------------
+# Core backend (B2): rhi_core operations over the RSX primitives above.
+#
+# This shares the 2D GCM context, memory allocator, FIFO rewind and present
+# path of the 2D backend: creating a core device when the 2D device is not
+# initialised calls the same initBackend once, and the 2D entry points keep
+# working on the same context. Nothing here changes the 2D stream.
+#
+# Shaders are RSX microcode containers (VP/FP) carried through
+# ShaderDesc.spirv/spirvSize - the Cg cook (src/rsx/shaders_materials plus the
+# optional cgc script) produces them; the core never invents microcode.
+# Uniform buffers of set 0 map to vertex-program constants (the RSX has no
+# descriptor sets); textures map to texture units by binding number.
+# ---------------------------------------------------------------------------
+
+type
+  RsxAttribBinding = object
+    index: U8
+    size: U8
+    offset: U32
+
+  RsxUniformBinding = object
+    setIndex, slot: U32
+    buffer: RsxCoreBuffer
+    offset, size: U64
+
+  RsxTextureBinding = object
+    setIndex, slot: U32
+    texture: RsxCoreTexture
+
+  RsxCoreDevice = ref object of CoreDevice
+
+  RsxCoreBuffer = ref object of CoreBuffer
+    mem: pointer
+    offset: U32
+    mapped: pointer
+    usage: BufferUsage
+
+  RsxCoreTexture = ref object of CoreTexture
+    mem: pointer
+    offset: U32
+    pitch: U32
+
+  RsxCoreRenderTarget = ref object of CoreRenderTarget
+    color, depth: CoreTexture
+
+  RsxCoreShader = ref object of CoreShader
+    blob: seq[U8]
+    isFragment: bool
+    ucode: pointer
+    fpOffset: U32
+    fpMem: pointer
+    entry: string
+
+  RsxCorePipeline = ref object of CorePipeline
+    desc: PipelineDesc
+    vp, fp: RsxCoreShader
+    attribs: seq[RsxAttribBinding]
+
+  RsxCoreCommandList = ref object of CoreCommandList
+    recording, inPass: bool
+    pipeline: RsxCorePipeline
+    vertexBuffer, indexBuffer: RsxCoreBuffer
+    passWidth, passHeight: int
+    uniforms: seq[RsxUniformBinding]
+    textures: seq[RsxTextureBinding]
+
+var
+  gRsxCoreArena: pointer
+  gRsxCoreOwnsDevice = false
+
+proc rsxAlloc(size: U32): tuple[mem: pointer, offset: U32] =
+  ## Aligned RSX memory plus its IO offset; (nil, 0) on failure.
+  result.mem = rsxMemalign(64, size)
+  if result.mem != nil:
+    if rsxAddressToOffset(result.mem, addr result.offset) != 0:
+      rsxFree(result.mem)
+      result.mem = nil
+      result.offset = 0
+
+proc attributeName(location: uint32): string =
+  ## The material library's vertex attribute convention.
+  case location
+  of 0: "position"
+  of 1: "normal"
+  of 2: "texcoord"
+  of 3: "color"
+  of 4: "boneindex"
+  of 5: "boneweight"
+  else: ""
+
+proc rsxDepthFunc(op: CompareOp): U32 =
+  case op
+  of coNever: GcmNever
+  of coEqual: GcmEqual
+  of coLessEqual: GcmLequal
+  of coGreater: GcmGreater
+  of coGreaterEqual: GcmGequal
+  of coAlways: GcmAlways
+  else: GcmLess
+
+proc rsxVertexElements(format: Format): U8 =
+  case format
+  of fmtR32Float, fmtR32UInt: 1
+  of fmtR32G32Float: 2
+  of fmtR32G32B32Float: 3
+  of fmtR32G32B32A32Float, fmtR32G32B32A32UInt: 4
+  else: 0
+
+proc rsxTopology(topology: Topology): U32 =
+  case topology
+  of tpLineList: GcmTypeLines
+  of tpPointList: GcmTypePoints
+  else: GcmTypeTriangles
+
+proc createRsxCoreDevice*(): Device =
+  ## Creates a core device on the shared RSX context, initialising the 2D
+  ## backend first when nothing did it yet.
+  if gCtx == nil:
+    const arenaSize = 4 * 1024 * 1024
+    gRsxCoreArena = alloc0(arenaSize)
+    if gRsxCoreArena == nil:
+      return Device(0)
+    if not initBackend(0, 0, gRsxCoreArena, arenaSize):
+      dealloc(gRsxCoreArena)
+      gRsxCoreArena = nil
+      return Device(0)
+    gRsxCoreOwnsDevice = true
+  registerDevice(RsxCoreDevice(backend: beRsx, deviceName: "PS3 RSX",
+                               apiVersion: "RSX/GCM", maxTextureSize: 4096))
+
+method backendName*(d: RsxCoreDevice): string = "PS3 RSX"
+method apiVersionStr*(d: RsxCoreDevice): string = "RSX/GCM"
+method maxTexSize*(d: RsxCoreDevice): int = 4096
+
+method waitIdle*(d: RsxCoreDevice) =
+  if gCtx != nil:
+    waitRsxIdle(gCtx)
+
+method releaseDevice*(d: RsxCoreDevice) =
+  if gRsxCoreOwnsDevice:
+    rhiShutdown()
+    if gRsxCoreArena != nil:
+      dealloc(gRsxCoreArena)
+      gRsxCoreArena = nil
+    gRsxCoreOwnsDevice = false
+
+# --- buffers --------------------------------------------------------------
+
+method createBuffer*(d: RsxCoreDevice, desc: BufferDesc,
+                     initialData: pointer): CoreBuffer =
+  if desc.size == 0:
+    return nil
+  let allocation = rsxAlloc(U32(desc.size))
+  if allocation.mem == nil:
+    return nil
+  if initialData != nil:
+    copyMem(allocation.mem, initialData, int(desc.size))
+    syncRange(allocation.mem, U32(desc.size))
+  RsxCoreBuffer(size: desc.size, mem: allocation.mem,
+                offset: allocation.offset, mapped: allocation.mem,
+                usage: desc.usage)
+
+method updateBuffer*(d: RsxCoreDevice, b: CoreBuffer, data: pointer,
+                     size, offset: uint64) =
+  let buf = RsxCoreBuffer(b)
+  if buf == nil or buf.mapped == nil or data == nil or size == 0 or
+     offset + size > buf.size:
+    return
+  copyMem(offsetPtr(cast[ptr U8](buf.mapped), int(offset)), data, int(size))
+  syncRange(offsetPtr(cast[ptr U8](buf.mapped), int(offset)), U32(size))
+
+method bufferSize*(b: RsxCoreBuffer): uint64 = b.size
+method bufferNative*(b: RsxCoreBuffer): uint = cast[uint](b.offset)
+
+# --- textures -------------------------------------------------------------
+
+method createTexture*(d: RsxCoreDevice, desc: TextureDesc,
+                      initialData: pointer): CoreTexture =
+  if desc.width == 0 or desc.height == 0 or desc.sampleCount > 1:
+    # No MSAA on this path: the RSX backend has no resolve pipeline yet.
+    return nil
+  # RSX pitch rule: width * 4 must be 64-byte aligned.
+  if (desc.width mod 16) != 0:
+    stderr.writeLine("[rsx] texture width must be a multiple of 16")
+    return nil
+  case desc.format
+  of fmtR8G8B8A8Unorm, fmtB8G8R8A8Unorm, fmtD24UnormS8UInt:
+    discard
+  else:
+    stderr.writeLine("[rsx] texture format not supported")
+    return nil
+  let pitch = desc.width * 4
+  let allocation = rsxAlloc(pitch * desc.height)
+  if allocation.mem == nil:
+    return nil
+  if initialData != nil:
+    copyMem(allocation.mem, initialData, int(pitch * desc.height))
+    syncRange(allocation.mem, pitch * desc.height)
+  result = RsxCoreTexture(mem: allocation.mem, offset: allocation.offset,
+                          pitch: pitch)
+  result.desc = desc
+
+method textureDesc*(t: RsxCoreTexture): TextureDesc = t.desc
+method textureNative*(t: RsxCoreTexture): uint = cast[uint](t.offset)
+
+# --- render targets -------------------------------------------------------
+
+method createRenderTarget*(d: RsxCoreDevice,
+                           desc: RenderTargetDesc): CoreRenderTarget =
+  if desc.width == 0 or desc.height == 0 or desc.sampleCount != 1:
+    return nil
+  let color = d.createTexture(TextureDesc(
+    width: desc.width, height: desc.height, format: desc.colorFormat,
+    usage: uint32(tuRenderTarget) or uint32(tuSampled), sampleCount: 1,
+    debugName: desc.debugName), nil)
+  if color == nil:
+    return nil
+  var depth: CoreTexture
+  if desc.depthFormat != fmtUndefined:
+    if desc.depthFormat != fmtD24UnormS8UInt:
+      stderr.writeLine("[rsx] only D24 depth is supported")
+      return nil
+    depth = d.createTexture(TextureDesc(
+      width: desc.width, height: desc.height, format: desc.depthFormat,
+      usage: uint32(tuDepthStencil), sampleCount: 1,
+      debugName: desc.debugName), nil)
+    if depth == nil:
+      return nil
+  result = RsxCoreRenderTarget(color: color, depth: depth)
+  result.desc = desc
+
+method rtDesc*(t: RsxCoreRenderTarget): RenderTargetDesc = t.desc
+method rtColor*(t: RsxCoreRenderTarget): CoreTexture = t.color
+method rtDepth*(t: RsxCoreRenderTarget): CoreTexture = t.depth
+method rtResolveNow*(t: RsxCoreRenderTarget): bool = true
+
+# --- shaders and pipelines ------------------------------------------------
+
+method createShader*(d: RsxCoreDevice, desc: ShaderDesc): CoreShader =
+  if desc.spirv == nil or desc.spirvSize < 16:
+    return nil
+  let isFragment = desc.stage == ssFragment
+  if desc.stage != ssVertex and not isFragment:
+    return nil
+  var blob = newSeq[U8](desc.spirvSize)
+  copyMem(addr blob[0], desc.spirv, desc.spirvSize)
+  let magic = (U16(blob[0]) shl 8) or U16(blob[1])
+  if (isFragment and magic != 0x4650'u16) or
+     (not isFragment and magic != 0x5650'u16):
+    stderr.writeLine("[rsx] invalid shader container (need a VP/FP blob)")
+    return nil
+  var shader = RsxCoreShader(blob: blob, isFragment: isFragment,
+                             entry: desc.entryPoint)
+  shader.stage = desc.stage
+  if isFragment:
+    var ucode: pointer
+    var size: U32
+    rsxFragmentProgramGetUCode(cast[ptr RsxFragmentProgram](addr blob[0]),
+                               addr ucode, addr size)
+    let memory = rsxMemalign(64, size)
+    if memory == nil:
+      return nil
+    copyMem(memory, ucode, int(size))
+    if rsxAddressToOffset(memory, addr shader.fpOffset) != 0:
+      rsxFree(memory)
+      return nil
+    shader.fpMem = memory
+  else:
+    var size: U32
+    rsxVertexProgramGetUCode(cast[ptr RsxVertexProgram](addr blob[0]),
+                             addr shader.ucode, addr size)
+  shader
+
+method shaderStage*(s: RsxCoreShader): ShaderStage = s.stage
+
+method createPipeline*(d: RsxCoreDevice, desc: PipelineDesc): CorePipeline =
+  let vp = RsxCoreShader(shaderObject(desc.vertexShader))
+  let fp = RsxCoreShader(shaderObject(desc.fragmentShader))
+  if vp == nil or fp == nil or vp.isFragment or not fp.isFragment:
+    return nil
+  var attribs: seq[RsxAttribBinding]
+  for attribute in desc.vertexLayout.attributes:
+    let name = attributeName(attribute.location)
+    if name.len == 0:
+      continue
+    let programAttrib = rsxVertexProgramGetAttrib(
+      cast[ptr RsxVertexProgram](addr vp.blob[0]), cstring(name))
+    if programAttrib == nil:
+      stderr.writeLine("[rsx] vertex program has no attribute " & name)
+      return nil
+    let elements = rsxVertexElements(attribute.format)
+    if elements == 0:
+      stderr.writeLine("[rsx] vertex format not supported")
+      return nil
+    attribs.add RsxAttribBinding(index: programAttrib.index, size: elements,
+                                 offset: attribute.offset)
+  result = RsxCorePipeline(desc: desc, vp: vp, fp: fp, attribs: attribs)
+
+# --- command list ---------------------------------------------------------
+
+method createCommandList*(d: RsxCoreDevice): CoreCommandList =
+  RsxCoreCommandList()
+
+method cmdBegin*(cl: RsxCoreCommandList) =
+  cl.recording = true
+  cl.inPass = false
+  cl.pipeline = nil
+  cl.vertexBuffer = nil
+  cl.indexBuffer = nil
+  cl.uniforms.setLen(0)
+  cl.textures.setLen(0)
+  if gCtx != nil:
+    # Reuse the 2D FIFO rewind protocol before writing a new frame.
+    discard rhiBeginFrame()
+
+method cmdEnd*(cl: RsxCoreCommandList) =
+  cl.recording = false
+
+proc packClearColor(clear: ClearValue): U32 =
+  let r = U32(int(min(max(clear.r, 0.0'f32), 1.0'f32) * 255.0'f32 + 0.5'f32))
+  let g = U32(int(min(max(clear.g, 0.0'f32), 1.0'f32) * 255.0'f32 + 0.5'f32))
+  let b = U32(int(min(max(clear.b, 0.0'f32), 1.0'f32) * 255.0'f32 + 0.5'f32))
+  let a = U32(int(min(max(clear.a, 0.0'f32), 1.0'f32) * 255.0'f32 + 0.5'f32))
+  (a shl 24) or (r shl 16) or (g shl 8) or b
+
+proc packClearDepth(depth: float32, stencil: uint32): U32 =
+  let d = U32(int(min(max(depth, 0.0'f32), 1.0'f32) * 16777215.0'f32 + 0.5'f32))
+  (d shl 8) or (stencil and 0xFF'u32)
+
+method cmdBeginPass*(cl: RsxCoreCommandList, desc: RenderPassDesc) =
+  if not cl.recording:
+    return
+  let targets = colorTargetList(desc)
+  if targets.len == 0:
+    return
+  let color = RsxCoreTexture(textureObject(targets[0]))
+  if color == nil:
+    return
+  var depth: RsxCoreTexture
+  if uint32(desc.depthTarget) != 0:
+    depth = RsxCoreTexture(textureObject(desc.depthTarget))
+
+  var surface: GcmSurface
+  surface.`type` = U8(GcmSurfaceTypeLinear)
+  surface.antiAlias = U8(GcmSurfaceCenter1)
+  surface.colorFormat = U8(GcmSurfaceX8R8G8B8)
+  surface.colorTarget = U8(GcmSurfaceTarget0)
+  for i in 0 ..< 4:
+    surface.colorLocation[i] = U8(GcmLocationRsx)
+    surface.colorOffset[i] = 0
+    surface.colorPitch[i] = 64
+  surface.colorOffset[0] = color.offset
+  surface.colorPitch[0] = color.pitch
+  surface.depthLocation = U8(GcmLocationRsx)
+  if depth != nil:
+    surface.depthFormat = U8(GcmSurfaceZetaZ24S8)
+    surface.depthOffset = depth.offset
+    surface.depthPitch = depth.pitch
+  else:
+    surface.depthFormat = U8(GcmSurfaceZetaZ16)
+    surface.depthOffset = 0
+    surface.depthPitch = 64
+  surface.width = U16(color.desc.width)
+  surface.height = U16(color.desc.height)
+  rsxSetSurface(gCtx, addr surface)
+
+  cl.passWidth = int(color.desc.width)
+  cl.passHeight = int(color.desc.height)
+  var viewport: Viewport
+  viewport.width = float32(cl.passWidth)
+  viewport.height = float32(cl.passHeight)
+  viewport.maxDepth = 1.0'f32
+  cl.cmdSetViewport(viewport)
+  cl.cmdSetScissor(0, 0, int32(cl.passWidth), int32(cl.passHeight))
+
+  rsxSetColorMask(gCtx, GcmColorMaskB or GcmColorMaskG or GcmColorMaskR or
+                        GcmColorMaskA)
+  rsxSetShadeModel(gCtx, GcmShadeModelSmooth)
+  rsxSetLogicOpEnable(gCtx, U8(GcmFalse))
+  rsxSetZMinMaxControl(gCtx, U8(GcmFalse), U8(GcmTrue), U8(GcmFalse))
+
+  var clearMask = 0'u32
+  if desc.colorLoadOp == loClear:
+    rsxSetClearColor(gCtx, packClearColor(desc.clear))
+    clearMask = clearMask or GcmClearR or GcmClearG or GcmClearB or GcmClearA
+  if desc.depthLoadOp == loClear:
+    rsxSetClearDepthStencil(gCtx, packClearDepth(desc.clear.depth,
+                                                desc.clear.stencil))
+    clearMask = clearMask or GcmClearZ or GcmClearS
+  if clearMask != 0:
+    rsxClearSurface(gCtx, clearMask)
+  cl.inPass = true
+
+method cmdEndPass*(cl: RsxCoreCommandList) =
+  if not cl.inPass:
+    return
+  # The colour target may be sampled by a later pass.
+  rsxInvalidateTextureCache(gCtx, GcmInvalidateTexture)
+  cl.inPass = false
+
+method cmdSetViewport*(cl: RsxCoreCommandList, vp: Viewport) =
+  if gCtx == nil:
+    return
+  let w = F32(cl.passWidth)
+  let h = F32(cl.passHeight)
+  var scale: array[4, F32]
+  var offset: array[4, F32]
+  scale[0] = w * 0.5'f32
+  scale[1] = h * -0.5'f32
+  scale[2] = 0.5'f32
+  scale[3] = 0.0'f32
+  offset[0] = vp.x + w * 0.5'f32
+  offset[1] = vp.y + h * 0.5'f32
+  offset[2] = 0.5'f32
+  offset[3] = 0.0'f32
+  rsxSetViewport(gCtx, U16(int(vp.x)), U16(int(vp.y)), U16(int(vp.width)), U16(int(vp.height)),
+                 vp.minDepth, vp.maxDepth, addr scale[0], addr offset[0])
+
+method cmdSetScissor*(cl: RsxCoreCommandList, x, y, width, height: int32) =
+  if gCtx == nil:
+    return
+  rsxSetScissor(gCtx, U16(int(max(x, 0))), U16(int(max(y, 0))),
+                U16(int(max(width, 0))), U16(int(max(height, 0))))
+
+method cmdBindPipeline*(cl: RsxCoreCommandList, p: CorePipeline) =
+  cl.pipeline = RsxCorePipeline(p)
+
+method cmdBindVertexBuffer*(cl: RsxCoreCommandList, b: CoreBuffer) =
+  let buf = RsxCoreBuffer(b)
+  if buf != nil and buf.usage == buVertex:
+    cl.vertexBuffer = buf
+
+method cmdBindIndexBuffer*(cl: RsxCoreCommandList, b: CoreBuffer) =
+  let buf = RsxCoreBuffer(b)
+  if buf != nil and buf.usage == buIndex:
+    cl.indexBuffer = buf
+
+method cmdBindUniformBufferSet*(cl: RsxCoreCommandList, setIndex, slot: uint32,
+                                b: CoreBuffer, offset, size: uint64) =
+  let buf = RsxCoreBuffer(b)
+  if buf == nil:
+    return
+  for i in 0 ..< cl.uniforms.len:
+    if cl.uniforms[i].setIndex == setIndex and cl.uniforms[i].slot == slot:
+      cl.uniforms[i].buffer = buf
+      cl.uniforms[i].offset = offset
+      cl.uniforms[i].size = size
+      return
+  cl.uniforms.add RsxUniformBinding(setIndex: setIndex, slot: slot, buffer: buf,
+                                   offset: offset, size: size)
+
+method cmdBindTextureSet*(cl: RsxCoreCommandList, setIndex, slot: uint32,
+                          t: CoreTexture) =
+  let tex = RsxCoreTexture(t)
+  if tex == nil:
+    return
+  for i in 0 ..< cl.textures.len:
+    if cl.textures[i].setIndex == setIndex and cl.textures[i].slot == slot:
+      cl.textures[i].texture = tex
+      return
+  cl.textures.add RsxTextureBinding(setIndex: setIndex, slot: slot,
+                                   texture: tex)
+
+proc applyPipeline(cl: RsxCoreCommandList) =
+  let desc = cl.pipeline.desc
+  rsxLoadVertexProgram(gCtx,
+    cast[ptr RsxVertexProgram](addr cl.pipeline.vp.blob[0]),
+    cl.pipeline.vp.ucode)
+  rsxLoadFragmentProgramLocation(gCtx,
+    cast[ptr RsxFragmentProgram](addr cl.pipeline.fp.blob[0]),
+    cl.pipeline.fp.fpOffset, U8(GcmLocationRsx))
+  rsxSetDepthTestEnable(gCtx, U8(if desc.depthTest: GcmTrue else: GcmFalse))
+  rsxSetDepthWriteEnable(gCtx, U8(if desc.depthWrite: GcmTrue else: GcmFalse))
+  rsxSetDepthFunc(gCtx, rsxDepthFunc(desc.depthCompare))
+  case desc.cullMode
+  of cmNone:
+    rsxSetCullFaceEnable(gCtx, U32(GcmFalse))
+  of cmFront:
+    rsxSetCullFaceEnable(gCtx, U32(GcmTrue))
+    rsxSetCullFace(gCtx, GcmCullFront)
+  of cmBack:
+    rsxSetCullFaceEnable(gCtx, U32(GcmTrue))
+    rsxSetCullFace(gCtx, GcmCullBack)
+  rsxSetFrontFace(gCtx, if desc.frontFace == ffClockwise: GcmFrontfaceCw
+                         else: GcmFrontfaceCcw)
+  if desc.blendMode == bmAlphaBlend:
+    rsxSetBlendEnable(gCtx, U8(GcmTrue))
+    rsxSetBlendFunc(gCtx, GcmSrcAlpha, GcmOneMinusSrcAlpha, GcmSrcAlpha,
+                    GcmOneMinusSrcAlpha)
+    rsxSetBlendEquation(gCtx, GcmFuncAdd, GcmFuncAdd)
+  else:
+    rsxSetBlendEnable(gCtx, U8(GcmFalse))
+
+  # Set-0 uniform buffers map to vertex-program constants, packed in bind
+  # order. The RSX constant file is limited; the Cg cook reports it.
+  var constant = 0'u32
+  for binding in cl.uniforms:
+    if binding.setIndex != 0 or binding.buffer == nil:
+      continue
+    let buf = binding.buffer
+    let start = U32(binding.offset div 4)
+    let total = U32(buf.size div 4)
+    if start >= total:
+      continue
+    var count = if binding.size > 0: U32(binding.size div 4) else: total - start
+    if count > total - start:
+      count = total - start
+    if count > 0:
+      rsxSetVertexProgramConstants(gCtx, constant, count,
+        cast[ptr F32](offsetPtr(cast[ptr U8](buf.mapped), int(binding.offset))))
+      constant += count
+
+  for binding in cl.textures:
+    # The RSX has no descriptor sets: the binding number is the texture unit.
+    let tex = binding.texture
+    var texture: GcmTexture
+    texture.format = U8(GcmTextureFormatA8R8G8B8 or GcmTextureFormatLin)
+    texture.mipmap = 1
+    texture.dimension = U8(GcmTextureDims2D)
+    texture.cubemap = U8(GcmFalse)
+    texture.remap =
+      (U32(GcmTextureRemapTypeRemap) shl GcmTextureRemapTypeBShift) or
+      (U32(GcmTextureRemapTypeRemap) shl GcmTextureRemapTypeGShift) or
+      (U32(GcmTextureRemapTypeRemap) shl GcmTextureRemapTypeRShift) or
+      (U32(GcmTextureRemapTypeRemap) shl GcmTextureRemapTypeAShift) or
+      (U32(GcmTextureRemapColorB) shl GcmTextureRemapColorBShift) or
+      (U32(GcmTextureRemapColorG) shl GcmTextureRemapColorGShift) or
+      (U32(GcmTextureRemapColorR) shl GcmTextureRemapColorRShift) or
+      (U32(GcmTextureRemapColorA) shl GcmTextureRemapColorAShift)
+    texture.width = U16(tex.desc.width)
+    texture.height = U16(tex.desc.height)
+    texture.depth = 1
+    texture.pitch = tex.pitch
+    texture.location = U8(GcmLocationRsx)
+    texture.offset = tex.offset
+    rsxLoadTexture(gCtx, U8(binding.slot), addr texture)
+    rsxTextureControl(gCtx, U8(binding.slot), U32(GcmTrue), 0'u32 shl 8,
+                      12'u32 shl 8, U32(GcmTextureMaxAniso1))
+    rsxTextureFilter(gCtx, U8(binding.slot), 0, U32(GcmTextureNearest),
+                     U32(GcmTextureNearest), U32(GcmTextureConvolutionQuincunx))
+    rsxTextureWrapMode(gCtx, U8(binding.slot), U32(GcmTextureClampToEdge),
+                       U32(GcmTextureClampToEdge), U32(GcmTextureClampToEdge),
+                       0, U32(GcmTextureZfuncLess), 0)
+
+proc bindVertexAttributes(cl: RsxCoreCommandList) =
+  var vertexOffset: U32
+  if rsxAddressToOffset(cl.vertexBuffer.mem, addr vertexOffset) != 0:
+    return
+  for attrib in cl.pipeline.attribs:
+    rsxBindVertexArrayAttrib(gCtx, attrib.index, 0, vertexOffset + attrib.offset,
+                             U32(cl.pipeline.desc.vertexLayout.stride),
+                             attrib.size, U8(GcmVertexDataTypeF32),
+                             U8(GcmLocationRsx))
+
+method cmdDraw*(cl: RsxCoreCommandList, vertexCount, firstVertex: uint32) =
+  if not cl.recording or not cl.inPass or cl.pipeline == nil or
+     cl.vertexBuffer == nil:
+    return
+  applyPipeline(cl)
+  bindVertexAttributes(cl)
+  rsxDrawVertexArray(gCtx, rsxTopology(cl.pipeline.desc.topology), firstVertex,
+                     vertexCount)
+  rsxInvalidateVertexCache(gCtx)
+
+method cmdDrawIndexed*(cl: RsxCoreCommandList, indexCount,
+                       firstIndex: uint32) =
+  if not cl.recording or not cl.inPass or cl.pipeline == nil or
+     cl.vertexBuffer == nil or cl.indexBuffer == nil:
+    return
+  applyPipeline(cl)
+  bindVertexAttributes(cl)
+  var indexOffset: U32
+  if rsxAddressToOffset(cl.indexBuffer.mem, addr indexOffset) != 0:
+    return
+  rsxDrawIndexArray(gCtx, U8(rsxTopology(cl.pipeline.desc.topology)),
+                    indexOffset + firstIndex * 4'u32, indexCount,
+                    GcmIndexType32B, U8(GcmLocationRsx))
+  rsxInvalidateVertexCache(gCtx)
+
+method submit*(d: RsxCoreDevice, cl: CoreCommandList) =
+  if gCtx != nil:
+    rsxFlushBuffer(gCtx)
+    waitRsxIdle(gCtx)
+
+method readTexture*(d: RsxCoreDevice, t: CoreTexture, outData: pointer,
+                    outSize: int): bool =
+  let tex = RsxCoreTexture(t)
+  if tex == nil or outData == nil or gCtx == nil:
+    return false
+  waitRsxIdle(gCtx)
+  let width = int(tex.desc.width)
+  let height = int(tex.desc.height)
+  if outSize < width * height * 4:
+    return false
+  let words = cast[ptr UncheckedArray[U32]](tex.mem)
+  let bytes = cast[ptr UncheckedArray[U8]](outData)
+  for i in 0 ..< width * height:
+    let word = words[i]
+    bytes[i * 4 + 0] = U8((word shr 16) and 0xFF'u32)
+    bytes[i * 4 + 1] = U8((word shr 8) and 0xFF'u32)
+    bytes[i * 4 + 2] = U8(word and 0xFF'u32)
+    bytes[i * 4 + 3] = U8(word shr 24)
+
+method present*(d: RsxCoreDevice, t: CoreTexture): bool =
+  ## Copies a core colour texture into the first display buffer (nearest
+  ## scale) and flips it through the 2D present path.
+  let tex = RsxCoreTexture(t)
+  if tex == nil:
+    return false
+  var framebufferId = -1
+  for i in 0 ..< RhiRsxMaxFramebuffers:
+    if gFramebuffers[i].mem != nil:
+      framebufferId = i
+      break
+  if framebufferId < 0:
+    return false
+  let fb = addr gFramebuffers[framebufferId]
+  waitRsxIdle(gCtx)
+  let source = cast[ptr UncheckedArray[U32]](tex.mem)
+  let target = cast[ptr UncheckedArray[U32]](fb.mem)
+  let srcW = int(tex.desc.width)
+  let srcH = int(tex.desc.height)
+  for y in 0 ..< fb.height:
+    for x in 0 ..< fb.width:
+      let sx = min(x * srcW div fb.width, srcW - 1)
+      let sy = min(y * srcH div fb.height, srcH - 1)
+      target[y * fb.width + x] = source[sy * srcW + sx]
+  syncRange(fb.mem, U32(fb.width * fb.height * 4))
+  rhiPresent(framebufferId)
+
+proc rhi_core_rsx_create_device(): uint32
+  {.exportc: "rhi_core_rsx_create_device", cdecl.} =
+  uint32(createRsxCoreDevice())
 
 # ---------------------------------------------------------------------------
 # C ABI (bindings/rhi.h)

@@ -1,0 +1,40 @@
+/* bones_rhi fixed material: skinned lambert (vertex stage), RSX/Cg.
+ *
+ * BoneCount must be checked against the VP constant budget; the cook
+ * reports the instruction count and the caller passes the limit.
+ */
+static const int BoneCount = 32;
+
+void main(in float4 position : POSITION,
+          in float3 normal : NORMAL,
+          in float4 color : COLOR0,
+          in float4 boneIndices : TEXCOORD1,
+          in float4 boneWeights : TEXCOORD2,
+          out float4 hPosition : POSITION,
+          out float3 oNormal : TEXCOORD0,
+          out float4 oColor : COLOR0,
+          uniform float4x4 viewProj,
+          uniform float4x4 model,
+          uniform float4 baseColor,
+          uniform float4x4 bones[BoneCount])
+{
+    float4 skinned = float4(0.0, 0.0, 0.0, 0.0);
+    float3 skinnedNormal = float3(0.0, 0.0, 0.0);
+    float total = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        int bone = (int)boneIndices[i];
+        float weight = boneWeights[i];
+        skinned += weight * mul(bones[bone], position);
+        skinnedNormal += weight * mul((float3x3)bones[bone], normal);
+        total += weight;
+    }
+    if (total > 0.0)
+    {
+        skinned /= total;
+        skinnedNormal /= total;
+    }
+    hPosition = mul(viewProj, mul(model, skinned));
+    oNormal = mul((float3x3)model, skinnedNormal);
+    oColor = baseColor * color;
+}

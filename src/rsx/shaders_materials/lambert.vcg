@@ -1,0 +1,16 @@
+/* bones_rhi fixed material: lambert (vertex stage), RSX/Cg.
+ * lightDir.xyz points towards the light, lightDir.w is the ambient term.
+ */
+void main(in float4 position : POSITION,
+          in float3 normal : NORMAL,
+          out float4 hPosition : POSITION,
+          out float3 oNormal : TEXCOORD0,
+          out float4 oColor : COLOR0,
+          uniform float4x4 viewProj,
+          uniform float4x4 model,
+          uniform float4 baseColor)
+{
+    hPosition = mul(viewProj, mul(model, position));
+    oNormal = mul((float3x3)model, normal);
+    oColor = baseColor;
+}

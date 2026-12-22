@@ -159,6 +159,22 @@ const
   GcmShadeModelSmooth* = 0x1D01'u32
   GcmFrontfaceCcw* = 0x0901'u32
   GcmInvalidateTexture* = 1'u32
+  GcmTypePoints* = 1'u32
+  GcmTypeLines* = 2'u32
+  GcmTypeTriangles* = 5'u32
+  GcmFrontfaceCw* = 0x0900'u32
+  GcmIndexType32B* = 0'u8
+  GcmSurfaceZetaZ24S8* = 2
+  GcmNever* = 0x0200'u32
+  GcmLess* = 0x0201'u32
+  GcmEqual* = 0x0202'u32
+  GcmLequal* = 0x0203'u32
+  GcmGreater* = 0x0204'u32
+  GcmGequal* = 0x0206'u32
+  GcmAlways* = 0x0207'u32
+  GcmCullFront* = 0x0404'u32
+  GcmCullBack* = 0x0405'u32
+  GcmCullAll* = 0x0408'u32
   VideoBufferFormatXrgb* = 0
   VideoAspectAuto* = 0
   VideoAspect4x3* = 1
@@ -295,6 +311,18 @@ proc rsxDrawVertexArray*(ctx: ptr GcmContextData, prim: U32, first: U32,
   {.importc: "rsxDrawVertexArray", cdecl.}
 proc rsxInvalidateVertexCache*(ctx: ptr GcmContextData)
   {.importc: "rsxInvalidateVertexCache", cdecl.}
+proc rsxSetDepthFunc*(ctx: ptr GcmContextData, depthFunc: U32)
+  {.importc: "rsxSetDepthFunc", cdecl.}
+proc rsxSetCullFace*(ctx: ptr GcmContextData, cull: U32)
+  {.importc: "rsxSetCullFace", cdecl.}
+proc rsxSetCullFaceEnable*(ctx: ptr GcmContextData, enable: U32)
+  {.importc: "rsxSetCullFaceEnable", cdecl.}
+proc rsxSetVertexProgramConstants*(ctx: ptr GcmContextData, start: U32,
+                                   count: U32, data: ptr F32)
+  {.importc: "rsxSetVertexProgramConstants", cdecl.}
+proc rsxDrawIndexArray*(ctx: ptr GcmContextData, prim: U8, offset: U32,
+                        count: U32, dataType: U8, location: U8)
+  {.importc: "rsxDrawIndexArray", cdecl.}
 proc rsxMemalign*(alignment: U32, size: U32): pointer
   {.importc: "rsxMemalign", header: "<rsx/mm.h>", cdecl.}
 proc rsxFree*(p: pointer)

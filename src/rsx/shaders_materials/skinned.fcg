@@ -1,0 +1,10 @@
+/* bones_rhi fixed material: skinned lambert (fragment stage), RSX/Cg. */
+void main(in float3 normal : TEXCOORD0,
+          in float4 color : COLOR0,
+          out float4 oColor : COLOR0,
+          uniform float4 lightDir)
+{
+    float ndl = max(dot(normalize(normal), normalize(lightDir.xyz)), 0.0);
+    oColor = float4(color.rgb * (lightDir.w + (1.0 - lightDir.w) * ndl),
+                   color.a);
+}

@@ -1,0 +1,6 @@
+/* bones_rhi fixed material: unlit (fragment stage), RSX/Cg. */
+void main(in float4 color : COLOR0,
+          out float4 oColor : COLOR0)
+{
+    oColor = color;
+}

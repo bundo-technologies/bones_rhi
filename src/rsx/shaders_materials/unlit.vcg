@@ -1,0 +1,20 @@
+/* bones_rhi fixed material: unlit (vertex stage), RSX/Cg.
+ *
+ * Interface shared with the B0 material library:
+ *   attributes  0 position, 3 color
+ *   constants   Scene { viewProj, model, baseColor, lightDir }
+ *
+ * Profiles are NOT baked here: cook_materials.nim passes the cgc profile
+ * names the toolchain provides.
+ */
+void main(in float4 position : POSITION,
+          in float4 color : COLOR0,
+          out float4 hPosition : POSITION,
+          out float4 oColor : COLOR0,
+          uniform float4x4 viewProj,
+          uniform float4x4 model,
+          uniform float4 baseColor)
+{
+    hPosition = mul(viewProj, mul(model, position));
+    oColor = baseColor * color;
+}
