@@ -75,6 +75,20 @@ const
   Height = 120
   TexSize = 8
 
+  BlitVertexGlsl = """#version 450
+layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec2 aUv;
+layout(location = 0) out vec2 vUv;
+void main() { vUv = aUv; gl_Position = vec4(aPos, 0.0, 1.0); }
+"""
+
+  BlitFragmentGlsl = """#version 450
+layout(binding = 0) uniform sampler2D sourceTexture;
+layout(location = 0) in vec2 vUv;
+layout(location = 0) out vec4 outColor;
+void main() { outColor = texture(sourceTexture, vUv); }
+"""
+
   VertexGlsl = """#version 450
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
@@ -737,6 +751,77 @@ echo "t_scene3d: material library (unlit/lambert/lambert+vc/skinned) OK"
 spriteCheck(glDevice, useSpirv = false)
 spriteCheck(vkDevice, useSpirv = true)
 echo "t_scene3d: sprite material with set 1 texture OK"
+
+# Regression: a depth-less pass whose pipeline disables the depth mask left
+# glDepthMask(FALSE), so the next pass's depth clear was silently skipped and
+# stale depth rejected every draw. The pass below samples a texture (a post
+# process) into a single-sample target, then an MSAA pass must still match the
+# oracle. Vulkan clears through the render-pass loadOp, so it is expected to be
+# immune; the same sequence guards it anyway.
+proc depthMaskRegression(device: Device, useSpirv: bool) =
+  discard renderScene(device, useSpirv)
+  let plainTarget = createRenderTarget(device, RenderTargetDesc(
+    width: 32, height: 32, colorFormat: fmtR8G8B8A8Unorm,
+    depthFormat: fmtUndefined, sampleCount: 1))
+  doAssert uint32(plainTarget) != 0
+  let plainColor = colorTexture(plainTarget)
+  let blitVertex = createShader(device, ShaderDesc(stage: ssVertex,
+    glslSource: (if useSpirv: "" else: BlitVertexGlsl),
+    spirv: (if useSpirv: unsafeAddr BlitVertSpv[0] else: nil),
+    spirvSize: (if useSpirv: BlitVertSpv.len * sizeof(uint32) else: 0)))
+  let blitFragment = createShader(device, ShaderDesc(stage: ssFragment,
+    glslSource: (if useSpirv: "" else: BlitFragmentGlsl),
+    spirv: (if useSpirv: unsafeAddr BlitFragSpv[0] else: nil),
+    spirvSize: (if useSpirv: BlitFragSpv.len * sizeof(uint32) else: 0)))
+  doAssert uint32(blitVertex) != 0 and uint32(blitFragment) != 0
+  let blitPipeline = createPipeline(device, PipelineDesc(
+    vertexShader: blitVertex, fragmentShader: blitFragment,
+    vertexLayout: VertexLayout(stride: 16, attributes: @[
+      VertexAttribute(location: 0, format: fmtR32G32Float, offset: 0),
+      VertexAttribute(location: 1, format: fmtR32G32Float, offset: 8)]),
+    topology: tpTriangleList, cullMode: cmNone,
+    frontFace: ffCounterClockwise, depthTest: false, depthWrite: false,
+    depthCompare: coAlways, blendMode: bmOpaque,
+    colorFormat: fmtR8G8B8A8Unorm, depthFormat: fmtUndefined,
+    descriptorBindings: @[
+      DescriptorBinding(binding: 0, `type`: dtTexture,
+                        stages: ShaderStageFragment)]))
+  doAssert uint32(blitPipeline) != 0
+  var quad = [-1.0'f32, -1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 0.0,
+              1.0, 1.0, 1.0, 1.0,
+              -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+              -1.0, 1.0, 0.0, 1.0]
+  let quadBuffer = createBuffer(device, BufferDesc(
+    size: uint64(sizeof(quad)), usage: buVertex), addr quad[0])
+  var white = [255'u8, 255, 255, 255, 255, 255, 255, 255,
+               255, 255, 255, 255, 255, 255, 255, 255]
+  let probeTexture = createTexture(device, TextureDesc(
+    width: 2, height: 2, format: fmtR8G8B8A8Unorm, usage: uint32(tuSampled),
+    minFilter: fNearest, magFilter: fNearest, wrap: wmClampToEdge,
+    sampleCount: 1), addr white[0])
+  let probeList = createCommandList(device)
+  cmdBegin(probeList)
+  cmdBeginPass(probeList, RenderPassDesc(
+    colorTarget: plainColor, colorLoadOp: loClear, colorStoreOp: soStore,
+    depthLoadOp: loDontCare, depthStoreOp: soDontCare,
+    clear: ClearValue(r: 0, g: 0, b: 0, a: 1)))
+  cmdBindPipeline(probeList, blitPipeline)
+  cmdBindVertexBuffer(probeList, quadBuffer)
+  cmdBindTexture(probeList, 0, probeTexture)
+  cmdDraw(probeList, 6)
+  cmdEndPass(probeList)
+  cmdEnd(probeList)
+
+  let afterImage = toRefImage(renderScene(device, useSpirv))
+  doAssert geometryMatches(oracle, afterImage, clearColor, 1),
+    "MSAA geometry lost after a depth-less pass"
+  doAssert interiorMaxDiff(oracle, afterImage, clearColor, 8,
+                           oracle.edges) == 0,
+    "MSAA colours lost after a depth-less pass"
+
+depthMaskRegression(glDevice, useSpirv = false)
+depthMaskRegression(vkDevice, useSpirv = true)
+echo "t_scene3d: depth-mask regression (textured pass without depth -> MSAA) OK"
 
 destroyDevice(vkDevice)
 destroyDevice(glDevice)

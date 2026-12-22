@@ -156,6 +156,7 @@ type
     depthRange: proc(nearVal, farVal: float64) {.cdecl.}
     depthFunc: proc(cmp: uint32) {.cdecl.}
     depthMask: proc(flag: uint8) {.cdecl.}
+    colorMask: proc(red, green, blue, alpha: uint8) {.cdecl.}
     enable: proc(cap: uint32) {.cdecl.}
     disable: proc(cap: uint32) {.cdecl.}
     cullFace: proc(mode: uint32) {.cdecl.}
@@ -233,6 +234,7 @@ proc loadGl(loader: GlLoader, user: pointer): bool =
   lp(depthRange, "glDepthRange")
   lp(depthFunc, "glDepthFunc")
   lp(depthMask, "glDepthMask")
+  lp(colorMask, "glColorMask")
   lp(enable, "glEnable")
   lp(disable, "glDisable")
   lp(cullFace, "glCullFace")
@@ -686,6 +688,15 @@ method cmdBeginPass*(cl: GlCommandList, desc: RenderPassDesc) =
     gGl.bindFramebuffer(GL_FRAMEBUFFER, 0)
 
   var clearMask: uint32 = 0
+  # glClear honours the colour and depth write masks. A previous pass may have
+  # left them off (a depth-less post pass with depthWrite = false, for
+  # instance), which would silently skip the clear and leave stale depth for
+  # the next draws. Force them on for the clear; cmdBindPipeline restores the
+  # pipeline's own state before any draw.
+  if desc.colorLoadOp == loClear:
+    gGl.colorMask(1, 1, 1, 1)
+  if desc.depthLoadOp == loClear:
+    gGl.depthMask(1)
   if desc.colorLoadOp == loClear:
     gGl.clearColor(desc.clear.r, desc.clear.g, desc.clear.b, desc.clear.a)
     clearMask = clearMask or GL_COLOR_BUFFER_BIT
